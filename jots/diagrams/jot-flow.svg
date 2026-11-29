@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 665 150" width="665" height="150">
+  <rect width="665" height="150" fill="#ffffff" rx="12"/>
+  <rect x="20" y="38" width="160" height="72" rx="10" fill="#fef3c7" stroke="#1c1917" stroke-width="2"/>
+  <text x="100" y="79" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600" fill="#1c1917">jot new (&lt;800w)</text>
+  <line x1="184" y1="74" x2="232" y2="74" stroke="#1c1917" stroke-width="2"/>
+  <polygon points="236,74 226,69 226,79" fill="#1c1917"/>
+  <rect x="240" y="38" width="170" height="72" rx="10" fill="#f5f5f4" stroke="#1c1917" stroke-width="2"/>
+  <text x="325" y="79" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="600" fill="#1c1917">jots/ + diagrams/</text>
+  <line x1="414" y1="74" x2="462" y2="74" stroke="#1c1917" stroke-width="2"/>
+  <polygon points="466,74 456,69 456,79" fill="#1c1917"/>
+  <rect x="470" y="38" width="175" height="72" rx="10" fill="#dcfce7" stroke="#1c1917" stroke-width="2"/>
+  <text x="557" y="79" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="600" fill="#1c1917">Claude /jot-attach</text>
+</svg>

@@ -1,0 +1,43 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+}
+
+/* Crisp KaTeX alignment inside jot preview */
+.jot-markdown .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.75rem 1rem;
+  margin: 0.9rem 0;
+  border-radius: 0.75rem;
+  background-color: #fafaf9;
+  border: 1px solid #e7e5e4;
+}
+
+.jot-markdown img {
+  border-radius: 0.75rem;
+  border: 1px solid #e7e5e4;
+  background: #ffffff;
+  max-height: 420px;
+  object-fit: contain;
+}
+
+/* Keep xterm canvas flush inside terminal pane */
+.xterm {
+  height: 100%;
+  padding: 10px 12px;
+}
+
+.xterm-viewport {
+  scrollbar-width: thin;
+  scrollbar-color: #3f3f46 transparent;
+}
