@@ -18,30 +18,60 @@ A combined CLI and minimal web studio for writing short, tweet-sized technical m
   - System & project settings modal for adjusting `maxWords`
 - **Side-by-side Terminal & `/jot-attach`** — Real interactive PTY terminal right beside your jot so you can launch `claude` and run `/jot-attach <slug>` (or click **Attach** / **`/jot-attach`**) to pass the jot, its Excalidraw diagram semantics, and images into Claude Code as context.
 
-## Quick Start
+## Installation
+
+### Prerequisites
+
+- **Node.js 20+** and **npm**
+- **Native build tools** (only needed if `node-pty` compiles from source on your platform):
+  - **macOS:** Xcode Command Line Tools (`xcode-select --install`)
+  - **Linux (Debian/Ubuntu):** `sudo apt install build-essential python3`
+- **Claude Code CLI (`claude`)** *(optional)* — for running Claude Code in the side-by-side terminal with `/jot-attach`
+
+### Install globally from source
+
+Clone the repository, build both the CLI and web UI, and install the `jot` command globally:
 
 ```bash
+git clone <your-repo-url> jot
+cd jot
 npm install
 npm run build
+npm install -g .
 ```
 
-Link `jot` locally (or run via `npm run jot -- <command>`):
+> **Developing locally?** Use `npm link` instead of `npm install -g .` so changes you rebuild with `npm run build` take effect immediately in your global `jot` command.
+>
+> **Permission error (`EACCES`) on global install?** If your npm global prefix points to a system directory, use a Node version manager (`nvm`/`fnm`) or install into a user prefix on your `PATH` (for example `npm install -g --prefix ~/.local .` with `~/.local/bin` in `PATH`).
+
+### Verify installation
 
 ```bash
-npm link
+jot --version
+jot --help
 ```
 
-### Usage
+### Uninstall
 
 ```bash
-# 1. Initialize jots/ and the /jot-attach Claude Code skill in your project
+npm uninstall -g jot-cli
+```
+
+## Usage
+
+Run `jot` from inside any project directory:
+
+```bash
+cd /path/to/your-project
+
+# 1. Initialize jots/ and the /jot-attach Claude Code skill
 jot init
 
 # 2. Launch the minimal jot editor + side-by-side terminal for a new jot
 jot new
 jot new "API rate limiter"
 
-# 3. Open existing jots
+# 3. Open existing jots or list them in the terminal
 jot open
 jot list
 
@@ -51,7 +81,9 @@ jot config maxWords 500
 jot config maxWords 800 --system
 ```
 
-### Development
+Inside the side-by-side terminal, start `claude` and run `/jot-attach <slug>` (or `/jot-attach latest`) — or click the **Attach** button in the composer — to load your jot, Excalidraw diagrams, and images as context.
+
+## Development
 
 ```bash
 npm run dev       # Runs backend API/PTY server (4722) + Vite HMR UI (4721)

@@ -6,6 +6,9 @@
   "bin": {
     "jot": "./dist/server/cli/index.js"
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "dev": "concurrently \"tsx watch src/cli/index.ts open --no-open --port 4722\" \"vite --port 4721\"",
     "dev:server": "tsx watch src/cli/index.ts open --no-open --port 4722",
