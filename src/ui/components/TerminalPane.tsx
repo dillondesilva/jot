@@ -13,10 +13,8 @@ import "@xterm/xterm/css/xterm.css";
 import {
   ChevronDown,
   ChevronUp,
-  Paperclip,
   RotateCcw,
   Sparkles,
-  Terminal as TerminalIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -34,8 +32,6 @@ export interface TerminalPaneHandle {
 
 interface TerminalPaneProps {
   projectRoot?: string;
-  activeSlug: string | null;
-  onAttachCurrent?: () => void;
   /** Drawer mode: when collapsed only the header strip is shown, the shell keeps running. */
   collapsed?: boolean;
   onToggleCollapsed?: () => void;
@@ -45,7 +41,7 @@ type ConnectionState = "connecting" | "connected" | "disconnected";
 
 export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
   function TerminalPane(
-    { projectRoot, activeSlug, onAttachCurrent, collapsed = false, onToggleCollapsed },
+    { projectRoot, collapsed = false, onToggleCollapsed },
     ref
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
@@ -211,96 +207,69 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     const shortPath = projectRoot ? projectRoot.split("/").slice(-2).join("/") : "workspace";
 
     return (
-      <section className="flex h-full flex-col bg-[#0e1015] text-zinc-200">
+      <section className={cn("flex h-full flex-col", collapsed ? "bg-stone-50" : "bg-[#0e1015] text-zinc-200")}>
         <header
           className={cn(
-            "flex h-9 shrink-0 items-center justify-between gap-2 bg-[#12151c] px-3",
-            !collapsed && "border-b border-zinc-800/90"
+            "flex shrink-0 cursor-default items-center justify-between gap-2 px-2",
+            collapsed
+              ? "h-[30px] border-t border-stone-200/70 text-stone-500"
+              : "h-9 border-b border-zinc-800/90 bg-[#12151c]"
           )}
           onDoubleClick={onToggleCollapsed}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            {onToggleCollapsed && (
-              <button
-                type="button"
-                onClick={onToggleCollapsed}
-                className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                title={collapsed ? "Show terminal (Ctrl+`)" : "Minimise terminal (Ctrl+`)"}
-                aria-label={collapsed ? "Show terminal" : "Minimise terminal"}
-              >
-                {collapsed ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-              </button>
+          <button
+            type="button"
+            onClick={onToggleCollapsed}
+            className={cn(
+              "flex min-w-0 items-center gap-1.5 rounded px-1.5 py-0.5 text-xs",
+              collapsed ? "hover:bg-stone-200/60 hover:text-stone-800" : "text-zinc-300 hover:bg-zinc-800"
             )}
-            <TerminalIcon className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
-            <span className="text-xs font-medium text-zinc-200">Terminal</span>
+            title={collapsed ? "Show terminal (Ctrl+`)" : "Minimise terminal (Ctrl+`)"}
+          >
+            {collapsed ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            <span className="font-medium">Terminal</span>
             <span
               className={cn(
-                "h-1.5 w-1.5 rounded-full shrink-0",
+                "h-1.5 w-1.5 shrink-0 rounded-full",
                 status === "connected"
-                  ? "bg-emerald-400"
+                  ? "bg-emerald-500"
                   : status === "connecting"
-                    ? "bg-amber-400 animate-pulse"
+                    ? "animate-pulse bg-amber-400"
                     : "bg-red-400"
               )}
               title={status}
             />
-            <span className="hidden sm:inline truncate font-mono text-[11px] text-zinc-500">
-              {shortPath}
-            </span>
-            {collapsed && (
-              <span className="hidden md:inline truncate text-[11px] text-zinc-500">
-                · minimised, still running
-              </span>
+            {!collapsed && (
+              <span className="hidden truncate font-mono text-[11px] text-zinc-500 sm:inline">{shortPath}</span>
             )}
-          </div>
+          </button>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Button
-              type="button"
-              variant="terminal"
-              size="xs"
-              onClick={() => {
-                if (collapsed) onToggleCollapsed?.();
-                sendRaw("claude\r");
-              }}
-              disabled={status !== "connected"}
-              title="Start Claude Code in this project"
-              className="gap-1 font-mono text-[11px]"
-            >
-              <Sparkles className="h-3 w-3 text-amber-400" />
-              claude
-            </Button>
-
-            <Button
-              type="button"
-              variant="terminal"
-              size="xs"
-              onClick={() => {
-                if (onAttachCurrent) {
-                  onAttachCurrent();
-                } else {
-                  sendRaw(activeSlug ? `/jot-attach ${activeSlug}\r` : "/jot-attach\r");
-                }
-              }}
-              disabled={status !== "connected"}
-              title="Send /jot-attach to pass this jot into Claude Code"
-              className="gap-1 font-mono text-[11px] border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 hover:text-amber-200"
-            >
-              <Paperclip className="h-3 w-3" />
-              /jot-attach
-            </Button>
-
-            <Button
-              type="button"
-              variant="terminal"
-              size="xs"
-              onClick={() => setSessionNonce((n) => n + 1)}
-              title="Restart shell session"
-              className="px-1.5"
-            >
-              <RotateCcw className="h-3 w-3" />
-            </Button>
-          </div>
+          {!collapsed && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                variant="terminal"
+                size="xs"
+                onClick={() => sendRaw("claude\r")}
+                disabled={status !== "connected"}
+                title="Start Claude Code in this project"
+                className="gap-1 font-mono text-[11px]"
+              >
+                <Sparkles className="h-3 w-3 text-amber-400" />
+                claude
+              </Button>
+              <Button
+                type="button"
+                variant="terminal"
+                size="xs"
+                onClick={() => setSessionNonce((n) => n + 1)}
+                title="Restart shell session"
+                className="px-1.5"
+              >
+                <RotateCcw className="h-3 w-3" />
+              </Button>
+            </div>
+          )}
         </header>
 
         <div
@@ -313,15 +282,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           onClick={() => termRef.current?.focus()}
         />
 
-        <footer className={cn(collapsed && "hidden", "flex items-center justify-between border-t border-zinc-800/80 bg-[#12151c] px-3.5 py-1.5 text-[11px] text-zinc-500 shrink-0")}>
-          <span className="truncate">
-            Run <code className="font-mono text-zinc-300">claude</code>, then type{" "}
-            <code className="font-mono text-amber-300/90">
-              /jot-attach {activeSlug ?? "latest"}
-            </code>{" "}
-            to attach context
-          </span>
-        </footer>
       </section>
     );
   }

@@ -11,8 +11,8 @@ The web studio is laid out like an Obsidian vault:
 | Pane | What's there |
 |------|--------------|
 | **Left sidebar** | Search, **Jots** (word count, diagrams, linked plans), **Plans** (OpenSpec changes with task progress), **Specs** |
-| **Centre** | The open jot (write / preview) or an OpenSpec change — proposal, design, tasks and spec deltas, all **editable** |
-| **Right sidebar** | **Diagrams** (thumbnails of `jots/diagrams/`; drag one into the jot or click + to insert), **Links** (jot ⇄ plan backlinks), **Chat** |
+| **Centre** | The open jot or OpenSpec change as a full page (edit or reading view). Changes show proposal, design, tasks and spec deltas, all **editable** |
+| **Right sidebar** | **Diagrams** (thumbnails of `jots/diagrams/`; drag one into the jot or click + to insert) and **Chat** |
 | **Terminal drawer** | A real PTY at the bottom. Minimise it to a one-line strip; it keeps running |
 
 Keyboard shortcuts (`Mod` is ⌘ on macOS, Ctrl elsewhere):
@@ -23,13 +23,14 @@ Keyboard shortcuts (`Mod` is ⌘ on macOS, Ctrl elsewhere):
 | `Mod+\` | Toggle the left sidebar |
 | `Mod+Shift+\` | Toggle the right sidebar |
 | `Mod+Shift+L` | Open chat |
-| `Mod+S` | Save the jot or plan file |
+| `Mod+E` | Switch between editing and reading view |
+| `Mod+S` | Create a new jot (existing jots and plan files autosave) |
 
 Panel sizes and open/closed state are remembered per browser. Files changed on disk (by Claude, OpenSpec or your editor) refresh live.
 
 ### Jot → plan
 
-Click **Plan this →** on a jot. jot runs `/jot-plan <slug>` in the terminal, and Claude follows OpenSpec's propose workflow with the jot and its diagrams as context. The new change records `> Source jot: jots/<slug>.md`, the jot's frontmatter gains `plans: [<change>]`, and both sides link to each other in the **Links** tab. You can also create an empty change with the **+** next to *Plans*.
+Click **Plan this →** on a jot. jot runs `/jot-plan <slug>` in the terminal, and Claude follows OpenSpec's propose workflow with the jot and its diagrams as context. The new change records `> Source jot: jots/<slug>.md`, the jot's frontmatter gains `plans: [<change>]`, and each links to the other: the jot lists its plans at the foot of the page, and the plan shows *From <jot>* above its files. You can also create an empty change with the **+** next to *Plans*.
 
 In a plan, tick tasks straight from the checklist view, edit any artifact as markdown, **Validate** with `openspec validate`, and **Apply** / **Archive** via the OpenSpec skills in the terminal.
 

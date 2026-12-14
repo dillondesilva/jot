@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type RightTab = "diagrams" | "links" | "chat";
+export type RightTab = "diagrams" | "chat";
 
 export interface LayoutState {
   leftOpen: boolean;
@@ -53,7 +53,7 @@ function loadLayout(): LayoutState {
       merged.leftOpen = false;
       merged.rightOpen = false;
     }
-    if (!["diagrams", "links", "chat"].includes(merged.rightTab)) {
+    if (!["diagrams", "chat"].includes(merged.rightTab)) {
       merged.rightTab = "diagrams";
     }
     return merged;

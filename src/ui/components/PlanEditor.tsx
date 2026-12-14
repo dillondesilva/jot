@@ -6,15 +6,13 @@ import {
   Archive,
   CheckCircle2,
   ClipboardList,
-  Eye,
+  BookOpen,
   Loader2,
   PenLine,
   Play,
-  Save,
   ShieldCheck,
 } from "lucide-react";
 import type { PlanArtifact, PlanSummary, ValidationResult } from "@shared/types";
-import { Button } from "@/components/ui/button";
 import { jotApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -29,7 +27,9 @@ interface PlanEditorProps {
   reloadToken: number;
   onSelectArtifact: (artifact: PlanArtifact) => void;
   onSaved: () => void;
-  onDirtyChange: (dirty: boolean) => void;
+  /** Jots this change was planned from. */
+  sourceJots: { slug: string; title: string }[];
+  onOpenJot?: (slug: string) => void;
   onApply?: (name: string) => void;
   onArchive?: (name: string) => void;
 }
@@ -65,7 +65,8 @@ export function PlanEditor({
   reloadToken,
   onSelectArtifact,
   onSaved,
-  onDirtyChange,
+  sourceJots,
+  onOpenJot,
   onApply,
   onArchive,
 }: PlanEditorProps) {
@@ -82,10 +83,21 @@ export function PlanEditor({
   const dirty = content !== savedContent;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+  const contentRef = useRef(content);
+  contentRef.current = content;
+  const savedRef = useRef(savedContent);
+  savedRef.current = savedContent;
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
 
+  // Leaving the file (switching artifact or document) writes any pending edit
   useEffect(() => {
-    onDirtyChange(dirty);
-  }, [dirty, onDirtyChange]);
+    return () => {
+      if (contentRef.current !== savedRef.current) {
+        void jotApi.writeOpenSpecFile(path, contentRef.current).then(() => onSavedRef.current(), () => undefined);
+      }
+    };
+  }, [path]);
 
   const load = useCallback(
     async (opts: { keepMode?: boolean } = {}) => {
@@ -128,8 +140,9 @@ export function PlanEditor({
       setError(null);
       try {
         const file = await jotApi.writeOpenSpecFile(path, toSave);
-        setContent(file.content);
         setSavedContent(file.content);
+        // Keep anything typed while the save was in flight
+        if (contentRef.current === toSave) setContent(file.content);
         onSaved();
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to save.");
@@ -140,11 +153,22 @@ export function PlanEditor({
     [content, path, onSaved]
   );
 
+  // Autosave shortly after typing stops
+  useEffect(() => {
+    if (loading || saving || content === savedContent) return;
+    const timer = window.setTimeout(() => void save(), 700);
+    return () => window.clearTimeout(timer);
+  }, [content, savedContent, loading, saving, save]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === "s") {
         e.preventDefault();
         void save();
+      } else if (mod && !e.shiftKey && !e.altKey && e.code === "KeyE") {
+        e.preventDefault();
+        setMode((m) => (m === "write" ? "preview" : "write"));
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -168,217 +192,211 @@ export function PlanEditor({
 
   const artifacts = plan?.artifacts ?? [];
 
-  return (
-    <div className="flex h-full flex-col overflow-y-auto px-4 py-8 sm:px-10">
-      <div className="mx-auto w-full max-w-3xl">
-        {/* Plan header */}
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-700">
-              <ClipboardList className="h-3 w-3" />
-              {kind === "plan" ? "OpenSpec change" : "OpenSpec spec"}
-            </div>
-            <h1 className="truncate text-2xl font-semibold tracking-tight text-stone-900">{title}</h1>
-            <p className="mt-0.5 font-mono text-[11px] text-stone-400">openspec/{path}</p>
-          </div>
+  const iconBtn =
+    "inline-flex h-8 w-8 items-center justify-center rounded-md text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-800 disabled:pointer-events-none disabled:opacity-40";
+  const textBtn =
+    "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900 disabled:pointer-events-none disabled:opacity-40";
+  const status = saving ? "Saving…" : dirty ? "Edited" : "Saved";
 
+  return (
+    <div className="relative flex h-full flex-col bg-white">
+      {/* View header */}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 px-3">
+        <div className="flex min-w-0 items-center gap-2 pl-1 text-xs text-stone-400">
+          <ClipboardList className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+          <span className="truncate" title={kind === "plan" ? `OpenSpec change ${name}` : `OpenSpec spec ${name}`}>
+            {title}
+          </span>
+          {kind === "plan" && total > 0 && (
+            <span className="flex items-center gap-1.5">
+              <span className="h-1 w-12 overflow-hidden rounded-full bg-stone-200">
+                <span
+                  className={cn("block h-full", done === total ? "bg-emerald-500" : "bg-amber-500")}
+                  style={{ width: `${Math.round((done / total) * 100)}%` }}
+                />
+              </span>
+              <span className="font-mono tabular-nums">
+                {done}/{total}
+              </span>
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
           {kind === "plan" && (
-            <div className="flex shrink-0 items-center gap-1.5">
-              {total > 0 && (
-                <span className="mr-1 flex items-center gap-1.5 text-xs text-stone-500">
-                  <span className="h-1.5 w-16 overflow-hidden rounded-full bg-stone-200">
-                    <span
-                      className={cn("block h-full", done === total ? "bg-emerald-500" : "bg-amber-500")}
-                      style={{ width: `${Math.round((done / total) * 100)}%` }}
-                    />
-                  </span>
-                  <span className="font-mono">
-                    {done}/{total}
-                  </span>
-                </span>
-              )}
-              <Button
-                variant="outline"
-                size="sm"
-                className="gap-1.5 text-xs"
-                onClick={handleValidate}
-                disabled={validating}
-                title="openspec validate"
-              >
+            <>
+              <button type="button" className={textBtn} onClick={handleValidate} disabled={validating} title="openspec validate">
                 {validating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
                 Validate
-              </Button>
-              {onApply && (
-                <Button
-                  size="sm"
-                  className="gap-1.5 text-xs"
-                  onClick={() => onApply(name)}
-                  title="Implement the tasks with Claude Code (/openspec-apply-change)"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  Apply
-                </Button>
-              )}
+              </button>
               {onArchive && total > 0 && done === total && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="gap-1.5 text-xs"
+                <button
+                  type="button"
+                  className={textBtn}
                   onClick={() => onArchive(name)}
                   title="Archive the change and merge its specs (/openspec-archive-change)"
                 >
                   <Archive className="h-3.5 w-3.5" />
                   Archive
-                </Button>
+                </button>
               )}
-            </div>
-          )}
-        </div>
-
-        {validation && (
-          <div
-            className={cn(
-              "mb-4 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs",
-              validation.ok
-                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                : "border-red-200 bg-red-50 text-red-800"
-            )}
-          >
-            {validation.ok ? (
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            )}
-            <pre className="whitespace-pre-wrap font-mono text-[11px]">{validation.output || (validation.ok ? "Valid." : "Invalid.")}</pre>
-          </div>
-        )}
-
-        {/* Artifact tabs */}
-        {artifacts.length > 0 && (
-          <div className="mb-3 flex flex-wrap gap-1 border-b border-stone-200">
-            {artifacts.map((a) => (
-              <button
-                key={a.path}
-                type="button"
-                onClick={() => {
-                  if (a.path === path) return;
-                  if (dirty && !window.confirm("Discard unsaved changes to this file?")) return;
-                  onSelectArtifact(a);
-                }}
-                className={cn(
-                  "-mb-px border-b-2 px-2.5 py-1.5 font-mono text-[12px] transition-colors",
-                  a.path === path
-                    ? "border-stone-900 text-stone-900"
-                    : "border-transparent text-stone-500 hover:text-stone-800"
-                )}
-              >
-                {a.label}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="rounded-2xl border border-stone-200/90 bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04),0_8px_24px_rgba(0,0,0,0.03)]">
-          <div className="flex items-center justify-between gap-2 border-b border-stone-100 px-4 py-2">
-            <div className="inline-flex rounded-lg border border-stone-200 bg-stone-50 p-0.5 text-xs">
-              {(["preview", "write"] as const).map((m) => (
+              {onApply && (
                 <button
-                  key={m}
                   type="button"
-                  onClick={() => setMode(m)}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium",
-                    mode === m ? "bg-white text-stone-900 shadow-sm" : "text-stone-500 hover:text-stone-800"
-                  )}
+                  className={cn(textBtn, "text-amber-800 hover:bg-amber-50 hover:text-amber-900")}
+                  onClick={() => onApply(name)}
+                  title="Implement the tasks with Claude Code (/openspec-apply-change)"
                 >
-                  {m === "write" ? <PenLine className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                  {m === "write" ? "Edit" : isTasks ? "Checklist" : "Read"}
+                  <Play className="h-3.5 w-3.5" />
+                  Apply
+                </button>
+              )}
+            </>
+          )}
+          <button
+            type="button"
+            className={iconBtn}
+            onClick={() => setMode(mode === "write" ? "preview" : "write")}
+            title={mode === "write" ? "Reading view (⌘E)" : "Editing view (⌘E)"}
+            aria-label="Toggle reading view"
+          >
+            {mode === "write" ? <BookOpen className="h-4 w-4" /> : <PenLine className="h-4 w-4" />}
+          </button>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-[46rem] px-8 pb-24 pt-6 sm:px-12">
+          {sourceJots.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-center gap-1 text-xs text-stone-400">
+              <span>From</span>
+              {sourceJots.map((j) => (
+                <button
+                  key={j.slug}
+                  type="button"
+                  onClick={() => onOpenJot?.(j.slug)}
+                  className="rounded px-1 py-0.5 font-medium text-stone-600 underline decoration-stone-300 underline-offset-2 hover:text-stone-900"
+                >
+                  {j.title}
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-stone-400">{dirty ? "Unsaved · ⌘S" : "Saved"}</span>
-              <Button size="sm" className="h-7 gap-1.5 rounded-full px-3 text-xs" onClick={() => void save()} disabled={!dirty || saving}>
-                {saving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
-                Save
-              </Button>
-            </div>
-          </div>
+          )}
 
-          <div className="px-6 py-5">
-            {loading ? (
-              <div className="flex min-h-[240px] items-center justify-center text-sm text-stone-400">Loading…</div>
-            ) : mode === "write" ? (
-              <textarea
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                style={autoGrowStyle}
-                spellCheck
-                placeholder={`Write ${path.split("/").pop()}…`}
-                className="min-h-[360px] w-full resize-none bg-transparent font-mono text-[13px] leading-relaxed text-stone-800 placeholder:text-stone-300 focus:outline-none"
-              />
-            ) : content.trim() ? (
-              <article className="plan-markdown prose prose-stone prose-sm max-w-none prose-blockquote:font-normal prose-blockquote:not-italic [&_blockquote_p]:before:content-none [&_blockquote_p]:after:content-none prose-headings:tracking-tight prose-code:rounded prose-code:bg-stone-100 prose-code:px-1 prose-code:py-0.5 prose-code:font-mono prose-code:text-[12px] prose-code:before:content-none prose-code:after:content-none">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  components={{
-                    li: ({ node, children, className, ...rest }) => {
-                      const isTask = typeof className === "string" && className.includes("task-list-item");
-                      if (!isTask || !node?.position) {
-                        return (
-                          <li className={className} {...rest}>
-                            {children}
-                          </li>
-                        );
-                      }
-                      const line = node.position.start.line;
-                      const sourceLine = content.split("\n")[line - 1] ?? "";
-                      const checked = /\[[xX]\]/.test(sourceLine);
-                      // Drop the default disabled checkbox rendered by remark-gfm
-                      const rest2 = Array.isArray(children)
-                        ? children.filter(
-                            (c) => !(c && typeof c === "object" && "type" in c && (c as { type: unknown }).type === "input")
-                          )
-                        : children;
-                      return (
-                        <li className="task-list-item flex list-none items-start gap-2 !pl-0">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => {
-                              const next = toggleTaskLine(content, line);
-                              setContent(next);
-                              void save(next);
-                            }}
-                            className="mt-1 h-3.5 w-3.5 shrink-0 cursor-pointer accent-amber-600"
-                          />
-                          <span className={cn(checked && "text-stone-400 line-through")}>{rest2}</span>
-                        </li>
-                      );
-                    },
-                  }}
+          {artifacts.length > 1 && (
+            <div className="mb-6 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+              {artifacts.map((a) => (
+                <button
+                  key={a.path}
+                  type="button"
+                  onClick={() => a.path !== path && onSelectArtifact(a)}
+                  className={cn(
+                    "py-0.5 transition-colors",
+                    a.path === path ? "font-medium text-stone-900" : "text-stone-400 hover:text-stone-700"
+                  )}
                 >
-                  {content}
-                </ReactMarkdown>
-              </article>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setMode("write")}
-                className="flex min-h-[240px] w-full items-center justify-center text-sm text-stone-400 hover:text-stone-600"
-              >
-                Empty file. Click to start writing.
+                  {a.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {validation && (
+            <div
+              className={cn(
+                "mb-5 flex items-start gap-2 rounded-lg px-3 py-2 text-xs",
+                validation.ok ? "bg-emerald-50 text-emerald-800" : "bg-red-50 text-red-800"
+              )}
+            >
+              {validation.ok ? (
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              )}
+              <pre className="whitespace-pre-wrap font-mono text-[11px]">
+                {validation.output || (validation.ok ? "Valid." : "Invalid.")}
+              </pre>
+              <button type="button" onClick={() => setValidation(null)} className="ml-auto text-current opacity-60 hover:opacity-100">
+                ×
               </button>
-            )}
-          </div>
+            </div>
+          )}
 
           {error && (
-            <div className="mx-5 mb-4 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-700">
+            <div className="mb-4 flex items-center gap-2 text-xs text-red-600">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
               {error}
             </div>
           )}
+
+          {loading ? (
+            <div className="py-20 text-center text-sm text-stone-400">Loading…</div>
+          ) : mode === "write" ? (
+            <textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              style={autoGrowStyle}
+              spellCheck
+              placeholder={`Write ${path.split("/").pop()}…`}
+              className="min-h-[50vh] w-full resize-none bg-transparent font-mono text-[14px] leading-7 text-stone-800 placeholder:text-stone-300 focus:outline-none"
+            />
+          ) : content.trim() ? (
+            <article className="plan-markdown prose prose-stone max-w-none prose-h1:text-[2rem] prose-h1:font-bold prose-h1:mb-6 prose-h2:text-xl prose-h2:mt-8 prose-h3:text-lg prose-blockquote:font-normal prose-blockquote:not-italic [&_blockquote_p]:before:content-none [&_blockquote_p]:after:content-none prose-headings:tracking-tight prose-code:rounded prose-code:bg-stone-100 prose-code:px-1 prose-code:py-0.5 prose-code:font-mono prose-code:text-[14px] prose-code:before:content-none prose-code:after:content-none">
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm]}
+                components={{
+                  li: ({ node, children, className, ...rest }) => {
+                    const isTask = typeof className === "string" && className.includes("task-list-item");
+                    if (!isTask || !node?.position) {
+                      return (
+                        <li className={className} {...rest}>
+                          {children}
+                        </li>
+                      );
+                    }
+                    const line = node.position.start.line;
+                    const sourceLine = content.split("\n")[line - 1] ?? "";
+                    const checked = /\[[xX]\]/.test(sourceLine);
+                    // Drop the default disabled checkbox rendered by remark-gfm
+                    const rest2 = Array.isArray(children)
+                      ? children.filter(
+                          (c) => !(c && typeof c === "object" && "type" in c && (c as { type: unknown }).type === "input")
+                        )
+                      : children;
+                    return (
+                      <li className="task-list-item flex list-none items-start gap-2 !pl-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            const next = toggleTaskLine(content, line);
+                            setContent(next);
+                            void save(next);
+                          }}
+                          className="mt-1 h-3.5 w-3.5 shrink-0 cursor-pointer accent-amber-600"
+                        />
+                        <span className={cn(checked && "text-stone-400 line-through")}>{rest2}</span>
+                      </li>
+                    );
+                  },
+                }}
+              >
+                {content}
+              </ReactMarkdown>
+            </article>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setMode("write")}
+              className="text-[16px] text-stone-300 hover:text-stone-500"
+            >
+              Empty file. Click to start writing.
+            </button>
+          )}
         </div>
+      </div>
+
+      <div className="pointer-events-none absolute bottom-2 right-3 rounded-md bg-white/90 px-2 py-1 text-[11px] text-stone-400">
+        {path.split("/").pop()} · {status}
       </div>
     </div>
   );

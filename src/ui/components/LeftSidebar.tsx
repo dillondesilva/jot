@@ -146,7 +146,7 @@ export function LeftSidebar({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search jots & plans…"
-            className="h-7 bg-white pl-8 text-xs"
+            className="h-7 border-stone-200/80 bg-white/70 pl-8 text-xs shadow-none"
           />
         </div>
       </div>
@@ -178,7 +178,7 @@ export function LeftSidebar({
                 key={jot.slug}
                 className={cn(
                   "group relative flex cursor-pointer flex-col rounded-md px-2 py-1.5 transition-colors",
-                  active ? "bg-white shadow-sm ring-1 ring-stone-200" : "hover:bg-stone-200/60"
+                  active ? "bg-stone-200/70" : "hover:bg-stone-200/40"
                 )}
                 onClick={() => onSelectJot(jot.slug)}
               >
@@ -268,7 +268,7 @@ export function LeftSidebar({
                       onClick={() => onSelectPlan(plan)}
                       className={cn(
                         "flex cursor-pointer flex-col rounded-md px-2 py-1.5 transition-colors",
-                        active ? "bg-white shadow-sm ring-1 ring-stone-200" : "hover:bg-stone-200/60"
+                        active ? "bg-stone-200/70" : "hover:bg-stone-200/40"
                       )}
                     >
                       <span
@@ -312,7 +312,7 @@ export function LeftSidebar({
                   className={cn(
                     "cursor-pointer truncate rounded-md px-2 py-1 text-[13px] transition-colors",
                     active
-                      ? "bg-white font-medium text-stone-900 shadow-sm ring-1 ring-stone-200"
+                      ? "bg-stone-200/70 font-medium text-stone-900"
                       : "text-stone-700 hover:bg-stone-200/60"
                   )}
                   title={spec.path}

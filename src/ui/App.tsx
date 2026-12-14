@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Feather,
-  Link2,
   MessageSquare,
   PanelLeft,
   PanelRight,
@@ -19,7 +17,7 @@ import {
   type PlanSummary,
   type SpecSummary,
 } from "@shared/types";
-import { extractReferencedDiagrams, extractReferencedImages } from "@shared/wordCount";
+import { countJotWords, extractReferencedDiagrams } from "@shared/wordCount";
 import { jotApi } from "@/lib/api";
 import { useDragResize, useLayoutState, type RightTab } from "@/lib/layout";
 import { Button } from "@/components/ui/button";
@@ -29,7 +27,6 @@ import { LeftSidebar, type WorkspaceView } from "@/components/LeftSidebar";
 import { JotEditor, type JotEditorHandle } from "@/components/JotEditor";
 import { PlanEditor } from "@/components/PlanEditor";
 import { DiagramsPanel, diagramEmbed } from "@/components/DiagramsPanel";
-import { LinksPanel } from "@/components/LinksPanel";
 import { ChatPanel, type ChatSurfaceContext } from "@/components/ChatPanel";
 import type { ChatContext } from "@shared/chat";
 import { ExcalidrawModal } from "@/components/ExcalidrawModal";
@@ -37,7 +34,7 @@ import { SettingsDialog } from "@/components/SettingsDialog";
 import { TerminalPane, type TerminalPaneHandle } from "@/components/TerminalPane";
 import { cn } from "@/lib/utils";
 
-const TERMINAL_STRIP_HEIGHT = 36;
+const TERMINAL_STRIP_HEIGHT = 30;
 
 function slugifyPlanName(input: string): string {
   return input
@@ -65,7 +62,6 @@ export function App() {
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
-  const [planDirty, setPlanDirty] = useState(false);
 
   const [diagramVersion, setDiagramVersion] = useState(0);
   const [planReloadToken, setPlanReloadToken] = useState(0);
@@ -89,6 +85,8 @@ export function App() {
   // Refs so watcher callbacks see current state without resubscribing
   const stateRef = useRef({ view, isDirty });
   stateRef.current = { view, isDirty };
+  const draftRef = useRef({ title, body });
+  draftRef.current = { title, body };
 
   /* ---------------- data loading ---------------- */
 
@@ -135,9 +133,17 @@ export function App() {
 
   /** Guard against losing unsaved edits when switching documents. */
   const confirmLeave = useCallback(() => {
-    const dirty = view.kind === "jot" ? isDirty : planDirty;
-    return !dirty || window.confirm("You have unsaved changes. Discard them?");
-  }, [view.kind, isDirty, planDirty]);
+    if (view.kind !== "jot") return true; // PlanEditor flushes its own edits on unmount
+    if (!isDirty) return true;
+    if (view.slug && countJotWords(body) <= maxWords) {
+      // Autosaved jot: write the pending edit in the background and move on
+      void jotApi.saveJot({ slug: view.slug, title, body }).then(() => refreshJots(), () => undefined);
+      return true;
+    }
+    return window.confirm(
+      view.slug ? "This jot is over the word limit and can't be saved. Discard your edits?" : "Discard this unsaved draft?"
+    );
+  }, [view, isDirty, body, title, maxWords, refreshJots]);
 
   const openJot = useCallback(
     (slug: string) => {
@@ -157,7 +163,6 @@ export function App() {
         `changes/${plan.name}/proposal.md`;
       if (view.kind === "plan" && view.name === plan.name && view.path === path) return;
       if (!confirmLeave()) return;
-      setPlanDirty(false);
       setView({ kind: "plan", name: plan.name, path });
     },
     [view, confirmLeave]
@@ -166,7 +171,6 @@ export function App() {
   const openSpec = useCallback(
     (spec: SpecSummary) => {
       if (!confirmLeave()) return;
-      setPlanDirty(false);
       setView({ kind: "spec", name: spec.name, path: spec.path });
     },
     [confirmLeave]
@@ -256,13 +260,18 @@ export function App() {
   const handleSave = useCallback(async (): Promise<string | null> => {
     setIsSaving(true);
     setSaveError(null);
+    const snapshot = { title, body };
     try {
-      const saved = await jotApi.saveJot({ slug: activeSlug ?? undefined, title, body });
+      const saved = await jotApi.saveJot({ slug: activeSlug ?? undefined, ...snapshot });
       setView({ kind: "jot", slug: saved.slug });
-      setTitle(saved.title);
-      setBody(saved.body);
-      setIsDirty(false);
       setLastSavedAt(saved.updatedAt);
+      // Only adopt the server's copy if nothing was typed while saving
+      const latest = draftRef.current;
+      if (latest.title === snapshot.title && latest.body === snapshot.body) {
+        setTitle(saved.title);
+        setBody(saved.body);
+        setIsDirty(false);
+      }
       await refreshJots();
       return saved.slug;
     } catch (err) {
@@ -289,6 +298,14 @@ export function App() {
     if (activeSlug && !isDirty) return activeSlug;
     return handleSave();
   }, [activeSlug, isDirty, handleSave]);
+
+  // Autosave existing jots shortly after typing stops (new drafts are created with ⌘S)
+  useEffect(() => {
+    if (view.kind !== "jot" || !view.slug || !isDirty || isSaving) return;
+    if (countJotWords(body) > maxWords) return;
+    const timer = window.setTimeout(() => void handleSave(), 700);
+    return () => window.clearTimeout(timer);
+  }, [view, isDirty, isSaving, title, body, maxWords, handleSave]);
 
   const runInTerminal = useCallback(
     (command: string) => {
@@ -385,7 +402,14 @@ export function App() {
   /* ---------------- derived ---------------- */
 
   const liveDiagrams = useMemo(() => extractReferencedDiagrams(body), [body]);
-  const liveImages = useMemo(() => extractReferencedImages(body), [body]);
+  const linkedPlans = useMemo(() => {
+    if (view.kind !== "jot" || !view.slug) return [];
+    const slug = view.slug;
+    const fromFrontmatter = jots.find((j) => j.slug === slug)?.plans ?? [];
+    return plans
+      .filter((p) => p.sourceJots.includes(slug) || fromFrontmatter.includes(p.name))
+      .map((p) => ({ name: p.name, title: p.title }));
+  }, [view, jots, plans]);
   const activePlan = view.kind === "plan" ? plans.find((p) => p.name === view.name) : undefined;
   const activeSpec = view.kind === "spec" ? specs.find((s) => s.name === view.name) : undefined;
 
@@ -409,9 +433,12 @@ export function App() {
   const breadcrumb =
     view.kind === "jot"
       ? view.slug
-        ? `jots/${view.slug}.md`
-        : "jots/ · new draft"
-      : `openspec/${view.path}`;
+        ? `jots / ${view.slug}.md`
+        : "jots / new draft"
+      : `openspec / ${view.path.split("/").join(" / ")}`;
+
+  const headerBtn =
+    "rounded-md p-1.5 text-stone-400 transition-colors hover:bg-stone-200/60 hover:text-stone-800";
 
   if (bootError) {
     return (
@@ -426,59 +453,31 @@ export function App() {
 
   const rightTabs: { id: RightTab; label: string; icon: typeof PenTool }[] = [
     { id: "diagrams", label: "Diagrams", icon: PenTool },
-    { id: "links", label: "Links", icon: Link2 },
     { id: "chat", label: "Chat", icon: MessageSquare },
   ];
 
   return (
-    <div className="flex h-full flex-col bg-stone-50 text-stone-900">
-      {/* Top bar */}
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-stone-200/80 bg-white/90 px-2 backdrop-blur-sm">
-        <div className="flex min-w-0 items-center gap-1.5">
+    <div className="flex h-full flex-col bg-white text-stone-900">
+      {/* Top bar: just the pane toggles and where you are */}
+      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-stone-200/70 bg-stone-50 px-2">
+        <div className="flex min-w-0 items-center gap-1">
           <button
             type="button"
             onClick={() => toggle("leftOpen")}
-            className={cn(
-              "rounded-md p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900",
-              layout.leftOpen && "text-stone-900"
-            )}
-            title="Toggle sidebar (⌘\\)"
+            className={cn(headerBtn, layout.leftOpen && "text-stone-800")}
+            title="Toggle sidebar (⌘\)"
             aria-label="Toggle left sidebar"
           >
             <PanelLeft className="h-4 w-4" />
           </button>
-          <div className="flex items-center gap-2 pl-1">
-            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-stone-900 text-amber-300 shadow-sm">
-              <Feather className="h-3 w-3" />
-            </div>
-            <span className="text-sm font-semibold tracking-tight">jot</span>
-          </div>
-          <span className="mx-1 h-4 w-px bg-stone-200" />
-          <span className="truncate font-mono text-[11px] text-stone-500">{breadcrumb}</span>
-          {view.kind === "jot" && isDirty && (
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" title="Unsaved changes" />
-          )}
+          <span className="truncate pl-1 text-xs text-stone-400">{breadcrumb}</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => setSettingsOpen(true)}
-            className="gap-1.5 text-stone-600"
-            title="Jot settings"
-          >
-            <Settings className="h-3.5 w-3.5" />
-            <span className="hidden font-mono text-xs sm:inline">{maxWords}w</span>
-          </Button>
           <button
             type="button"
             onClick={() => toggle("terminalOpen")}
-            className={cn(
-              "rounded-md p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900",
-              layout.terminalOpen && "bg-stone-100 text-stone-900"
-            )}
+            className={cn(headerBtn, layout.terminalOpen && "text-stone-800")}
             title="Toggle terminal (Ctrl+`)"
             aria-label="Toggle terminal"
           >
@@ -486,12 +485,18 @@ export function App() {
           </button>
           <button
             type="button"
+            onClick={() => setSettingsOpen(true)}
+            className={headerBtn}
+            title={`Settings (${maxWords}-word limit)`}
+            aria-label="Settings"
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => toggle("rightOpen")}
-            className={cn(
-              "rounded-md p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900",
-              layout.rightOpen && "text-stone-900"
-            )}
-            title="Toggle right sidebar (⌘⇧\\)"
+            className={cn(headerBtn, layout.rightOpen && "text-stone-800")}
+            title="Toggle right sidebar (⌘⇧\)"
             aria-label="Toggle right sidebar"
           >
             <PanelRight className="h-4 w-4" />
@@ -513,7 +518,7 @@ export function App() {
           <>
             <aside
               style={{ width: layout.leftWidth }}
-              className="z-30 h-full shrink-0 border-r border-stone-200/80 bg-stone-50 max-lg:absolute max-lg:left-0 max-lg:top-0 max-lg:shadow-2xl"
+              className="z-30 h-full shrink-0 border-r border-stone-200/70 bg-stone-50 max-lg:absolute max-lg:left-0 max-lg:top-0 max-lg:shadow-2xl"
             >
               <LeftSidebar
                 jots={jots}
@@ -578,6 +583,11 @@ export function App() {
                 onPlan={plannerReady ? handlePlanJot : undefined}
                 onNewDiagram={() => setDiagramModal({ open: true, name: null })}
                 onEditDiagram={(name) => setDiagramModal({ open: true, name })}
+                linkedPlans={linkedPlans}
+                onOpenPlan={(name) => {
+                  const plan = plans.find((p) => p.name === name);
+                  if (plan) openPlan(plan);
+                }}
               />
             ) : (
               <PlanEditor
@@ -590,7 +600,14 @@ export function App() {
                 reloadToken={planReloadToken}
                 onSelectArtifact={(a: PlanArtifact) => activePlan && openPlan(activePlan, a.path)}
                 onSaved={() => void refreshPlans()}
-                onDirtyChange={setPlanDirty}
+                sourceJots={
+                  activePlan
+                    ? jots
+                        .filter((j) => activePlan.sourceJots.includes(j.slug) || j.plans.includes(activePlan.name))
+                        .map((j) => ({ slug: j.slug, title: j.title || j.slug }))
+                    : []
+                }
+                onOpenJot={openJot}
                 onApply={(name) => runInTerminal(`/openspec-apply-change ${name}`)}
                 onArchive={(name) => runInTerminal(`/openspec-archive-change ${name}`)}
               />
@@ -603,7 +620,7 @@ export function App() {
               role="separator"
               aria-orientation="horizontal"
               onMouseDown={(e) => dragTerminal(e, layout.terminalHeight)}
-              className="h-1 shrink-0 cursor-row-resize bg-stone-200/80 transition-colors hover:bg-amber-400"
+              className="h-1 shrink-0 cursor-row-resize bg-stone-100 transition-colors hover:bg-amber-400"
             />
           )}
           <div
@@ -613,8 +630,6 @@ export function App() {
             <TerminalPane
               ref={terminalRef}
               projectRoot={config?.projectRoot}
-              activeSlug={activeSlug}
-              onAttachCurrent={() => void handleAttachToTerminal()}
               collapsed={!layout.terminalOpen}
               onToggleCollapsed={() => toggle("terminalOpen")}
             />
@@ -632,9 +647,9 @@ export function App() {
             />
             <aside
               style={{ width: layout.rightWidth }}
-              className="z-30 flex h-full shrink-0 flex-col border-l border-stone-200/80 bg-stone-100 max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:shadow-2xl"
+              className="z-30 flex h-full shrink-0 flex-col border-l border-stone-200/70 bg-stone-50 max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:shadow-2xl"
             >
-              <div className="flex shrink-0 items-center gap-0.5 border-b border-stone-200/80 px-1.5 py-1.5">
+              <div className="flex shrink-0 items-center gap-0.5 px-2 pt-2 pb-1">
                 {rightTabs.map(({ id, label, icon: Icon }) => (
                   <button
                     key={id}
@@ -643,8 +658,8 @@ export function App() {
                     className={cn(
                       "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                       layout.rightTab === id
-                        ? "bg-white text-stone-900 shadow-sm ring-1 ring-stone-200"
-                        : "text-stone-500 hover:bg-stone-200/60 hover:text-stone-800"
+                        ? "bg-stone-200/70 text-stone-900"
+                        : "text-stone-500 hover:bg-stone-200/50 hover:text-stone-800"
                     )}
                   >
                     <Icon className="h-3.5 w-3.5" />
@@ -664,18 +679,6 @@ export function App() {
                     onInsert={(name) => editorRef.current?.insertAtCursor(`\n${diagramEmbed(name)}\n`)}
                     onNew={() => setDiagramModal({ open: true, name: null })}
                     onSelectJot={openJot}
-                  />
-                )}
-                {layout.rightTab === "links" && (
-                  <LinksPanel
-                    view={view}
-                    jots={jots}
-                    plans={plans}
-                    liveDiagrams={liveDiagrams}
-                    liveImages={liveImages}
-                    onSelectJot={openJot}
-                    onSelectPlan={(p) => openPlan(p)}
-                    onOpenDiagram={(name) => setDiagramModal({ open: true, name })}
                   />
                 )}
                 {/* Chat stays mounted so a running conversation survives tab switches */}
