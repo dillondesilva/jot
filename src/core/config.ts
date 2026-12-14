@@ -1,13 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  DEFAULT_MAX_WORDS,
-  DEFAULT_PORT,
-  MAX_MAX_WORDS,
-  MIN_MAX_WORDS,
-  type JotConfig,
-} from "../shared/types.js";
+import { DEFAULT_PORT, type JotConfig } from "../shared/types.js";
 
 export function getSystemConfigPath(): string {
   const xdgConfig = process.env.XDG_CONFIG_HOME;
@@ -23,9 +17,6 @@ function readJsonConfig(filePath: string): Partial<JotConfig> {
     const raw = fs.readFileSync(filePath, "utf8");
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const result: Partial<JotConfig> = {};
-    if (typeof parsed.maxWords === "number" && Number.isFinite(parsed.maxWords)) {
-      result.maxWords = clampMaxWords(parsed.maxWords);
-    }
     if (typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port > 0 && parsed.port < 65536) {
       result.port = parsed.port;
     }
@@ -43,11 +34,6 @@ function writeJsonConfig(filePath: string, data: Partial<JotConfig>): void {
   fs.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
 }
 
-export function clampMaxWords(value: number): number {
-  const rounded = Math.round(value);
-  return Math.max(MIN_MAX_WORDS, Math.min(MAX_MAX_WORDS, rounded));
-}
-
 export function readSystemConfig(): Partial<JotConfig> {
   return readJsonConfig(getSystemConfigPath());
 }
@@ -55,9 +41,6 @@ export function readSystemConfig(): Partial<JotConfig> {
 export function writeSystemConfig(patch: Partial<JotConfig>): Partial<JotConfig> {
   const current = readSystemConfig();
   const next: Partial<JotConfig> = { ...current };
-  if (patch.maxWords !== undefined) {
-    next.maxWords = clampMaxWords(patch.maxWords);
-  }
   if (patch.port !== undefined) {
     next.port = patch.port;
   }
@@ -75,9 +58,6 @@ export function readProjectConfig(configPath: string): Partial<JotConfig> {
 export function writeProjectConfig(configPath: string, patch: Partial<JotConfig>): Partial<JotConfig> {
   const current = readProjectConfig(configPath);
   const next: Partial<JotConfig> = { ...current };
-  if (patch.maxWords !== undefined) {
-    next.maxWords = clampMaxWords(patch.maxWords);
-  }
   if (patch.port !== undefined) {
     next.port = patch.port;
   }
@@ -100,7 +80,6 @@ export function resolveEffectiveConfig(projectConfigPath: string): {
   const project = readProjectConfig(projectConfigPath);
   return {
     effective: {
-      maxWords: project.maxWords ?? system.maxWords ?? DEFAULT_MAX_WORDS,
       port: project.port ?? system.port ?? DEFAULT_PORT,
       planner: project.planner ?? system.planner ?? "openspec",
     },

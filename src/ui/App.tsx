@@ -8,7 +8,6 @@ import {
   Terminal as TerminalIcon,
 } from "lucide-react";
 import {
-  DEFAULT_MAX_WORDS,
   type DiagramSummary,
   type JotConfigResponse,
   type JotSummary,
@@ -17,7 +16,8 @@ import {
   type PlanSummary,
   type SpecSummary,
 } from "@shared/types";
-import { countJotWords, extractReferencedDiagrams } from "@shared/wordCount";
+import { extractReferencedDiagrams } from "@shared/wordCount";
+import { resolveJotLink } from "@shared/links";
 import { jotApi } from "@/lib/api";
 import { useDragResize, useLayoutState, type RightTab } from "@/lib/layout";
 import { Button } from "@/components/ui/button";
@@ -81,7 +81,6 @@ export function App() {
   const editorRef = useRef<JotEditorHandle | null>(null);
 
   const activeSlug = view.kind === "jot" ? view.slug : null;
-  const maxWords = config?.effective.maxWords ?? DEFAULT_MAX_WORDS;
   const plannerReady = Boolean(planner && planner.planner !== "none" && planner.initialized);
 
   // Refs so watcher callbacks see current state without resubscribing
@@ -137,15 +136,13 @@ export function App() {
   const confirmLeave = useCallback(() => {
     if (view.kind !== "jot") return true; // PlanEditor flushes its own edits on unmount
     if (!isDirty) return true;
-    if (view.slug && countJotWords(body) <= maxWords) {
+    if (view.slug) {
       // Autosaved jot: write the pending edit in the background and move on
       void jotApi.saveJot({ slug: view.slug, title, body }).then(() => refreshJots(), () => undefined);
       return true;
     }
-    return window.confirm(
-      view.slug ? "This jot is over the word limit and can't be saved. Discard your edits?" : "Discard this unsaved draft?"
-    );
-  }, [view, isDirty, body, title, maxWords, refreshJots]);
+    return window.confirm("Discard this unsaved draft?");
+  }, [view, isDirty, body, title, refreshJots]);
 
   const openJot = useCallback(
     (slug: string) => {
@@ -163,9 +160,10 @@ export function App() {
         plan.artifacts.find((a) => a.kind === "proposal")?.path ??
         plan.artifacts[0]?.path ??
         `changes/${plan.name}/proposal.md`;
-      if (view.kind === "plan" && view.name === plan.name && view.path === path) return;
+      if (view.kind === "plan" && view.name === plan.id && view.path === path) return;
       if (!confirmLeave()) return;
-      setView({ kind: "plan", name: plan.name, path });
+      // Plan views are keyed by id, so an archived change and a new one of the same name stay apart
+      setView({ kind: "plan", name: plan.id, path });
     },
     [view, confirmLeave]
   );
@@ -304,10 +302,9 @@ export function App() {
   // Autosave existing jots shortly after typing stops (new drafts are created with ⌘S)
   useEffect(() => {
     if (view.kind !== "jot" || !view.slug || !isDirty || isSaving) return;
-    if (countJotWords(body) > maxWords) return;
     const timer = window.setTimeout(() => void handleSave(), 700);
     return () => window.clearTimeout(timer);
-  }, [view, isDirty, isSaving, title, body, maxWords, handleSave]);
+  }, [view, isDirty, isSaving, title, body, handleSave]);
 
   const runInTerminal = useCallback(
     (command: string) => {
@@ -408,11 +405,15 @@ export function App() {
     if (view.kind !== "jot" || !view.slug) return [];
     const slug = view.slug;
     const fromFrontmatter = jots.find((j) => j.slug === slug)?.plans ?? [];
-    return plans
-      .filter((p) => p.sourceJots.includes(slug) || fromFrontmatter.includes(p.name))
-      .map((p) => ({ name: p.name, title: p.title }));
+    return plans.filter((p) => p.sourceJots.includes(slug) || fromFrontmatter.includes(p.name));
   }, [view, jots, plans]);
-  const activePlan = view.kind === "plan" ? plans.find((p) => p.name === view.name) : undefined;
+  /** Jots whose [[links]] point at the open jot. */
+  const backlinks = useMemo(() => {
+    if (view.kind !== "jot" || !view.slug) return [];
+    const slug = view.slug;
+    return jots.filter((j) => j.slug !== slug && j.links.some((target) => resolveJotLink(target, jots)?.slug === slug));
+  }, [view, jots]);
+  const activePlan = view.kind === "plan" ? plans.find((p) => p.id === view.name) : undefined;
   const activeSpec = view.kind === "spec" ? specs.find((s) => s.name === view.name) : undefined;
 
   /** What the chat sees: the open document, editor selection and embedded diagrams. */
@@ -424,13 +425,13 @@ export function App() {
         diagrams: liveDiagrams.length > 0 ? liveDiagrams : undefined,
       };
     }
-    return { plan: { name: view.name, path: view.path } };
-  }, [view, title, isDirty, liveDiagrams]);
+    return { plan: { name: activePlan?.name ?? view.name, path: view.path, status: activePlan?.status } };
+  }, [view, title, isDirty, liveDiagrams, activePlan]);
 
   const chatView: ChatSurfaceContext["view"] =
     view.kind === "jot"
       ? { kind: "jot", slug: view.slug, title }
-      : { kind: view.kind, name: view.name, path: view.path };
+      : { kind: view.kind, name: activePlan?.name ?? view.name, path: view.path };
 
   const breadcrumb =
     view.kind === "jot"
@@ -498,7 +499,7 @@ export function App() {
             type="button"
             onClick={() => setSettingsOpen(true)}
             className={headerBtn}
-            title={`Settings (${maxWords}-word limit)`}
+            title="Settings"
             aria-label="Settings"
           >
             <Settings className="h-4 w-4" />
@@ -537,7 +538,6 @@ export function App() {
                 specs={specs}
                 planner={planner}
                 view={view}
-                maxWords={maxWords}
                 onSelectJot={openJot}
                 onNewJot={() => {
                   if (confirmLeave()) startNewJot();
@@ -575,7 +575,6 @@ export function App() {
                 slug={activeSlug}
                 title={title}
                 body={body}
-                maxWords={maxWords}
                 isDirty={isDirty}
                 isSaving={isSaving}
                 saveError={saveError}
@@ -594,9 +593,12 @@ export function App() {
                 onPlan={plannerReady ? handlePlanJot : undefined}
                 onNewDiagram={() => setDiagramModal({ open: true, name: null })}
                 onEditDiagram={(name) => setDiagramModal({ open: true, name })}
+                jots={jots}
                 linkedPlans={linkedPlans}
-                onOpenPlan={(name) => {
-                  const plan = plans.find((p) => p.name === name);
+                backlinks={backlinks}
+                onOpenJot={openJot}
+                onOpenPlan={(id) => {
+                  const plan = plans.find((p) => p.id === id);
                   if (plan) openPlan(plan);
                 }}
               />
@@ -604,7 +606,7 @@ export function App() {
               <PlanEditor
                 key={`${view.kind}:${view.name}:${view.path}`}
                 kind={view.kind}
-                name={view.name}
+                name={activePlan?.name ?? view.name}
                 path={view.path}
                 title={view.kind === "plan" ? (activePlan?.title ?? view.name) : (activeSpec?.title ?? view.name)}
                 plan={activePlan}
@@ -719,7 +721,10 @@ export function App() {
         open={settingsOpen}
         config={config}
         onOpenChange={setSettingsOpen}
-        onConfigUpdated={setConfig}
+        onConfigUpdated={(next) => {
+          setConfig(next);
+          void refreshPlans();
+        }}
       />
 
       <Dialog open={newPlanOpen} onOpenChange={setNewPlanOpen}>

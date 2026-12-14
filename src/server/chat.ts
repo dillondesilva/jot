@@ -15,7 +15,7 @@ const JOT_SYSTEM_APPEND = `
 You are the chat assistant inside **jot**, a local markdown studio for short technical notes ("jots") and their OpenSpec plans. The user is looking at the jot UI, not a terminal, so keep replies short and conversational and use Markdown.
 
 Project layout:
-- jots/<slug>.md: jots with YAML frontmatter (title, created, updated, words, optional plans: [change-name]). Jots are short (there is a configurable word limit, 800 by default). When editing a jot, keep the frontmatter intact and only change what was asked.
+- jots/<slug>.md: jots with YAML frontmatter (title, created, updated, words, optional plans: [change-name]). Jots are short notes; they can reference other jots with [[slug]] wiki-links (never plans). When editing a jot, keep the frontmatter intact and only change what was asked.
 - jots/diagrams/<name>.excalidraw (+ .svg): Excalidraw diagrams embedded in jots as ![name](./diagrams/name.svg).
 - jots/assets/: images.
 - openspec/changes/<change>/: OpenSpec changes (proposal.md, design.md, tasks.md, specs/**/spec.md). openspec/specs/: the main specs.
@@ -30,7 +30,9 @@ function buildPrompt(text: string, context: ChatContext | undefined): string {
     lines.push(`Open jot: jots/${context.jot.slug}.md ("${context.jot.title}")${context.jot.dirty ? " (has unsaved edits in the editor)" : ""}`);
   }
   if (context.plan) {
-    lines.push(`Open plan file: openspec/${context.plan.path} (change "${context.plan.name}")`);
+    const status = context.plan.status ? `, ${context.plan.status}` : "";
+    lines.push(`Open plan file: openspec/${context.plan.path} (change "${context.plan.name}"${status})`);
+    lines.push("Plans are records of what was decided: don't edit plan files unless the user explicitly asks. Suggest a follow-up jot for changes of direction.");
   }
   if (context.diagrams && context.diagrams.length > 0) {
     lines.push(`Diagrams attached: ${context.diagrams.map((d) => `jots/diagrams/${d}.excalidraw`).join(", ")}`);

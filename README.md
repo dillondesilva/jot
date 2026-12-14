@@ -1,6 +1,6 @@
 # jot
 
-A combined CLI and minimal web studio for writing short, tweet-sized technical markdown notes (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with a minimisable live terminal, a Claude chat panel, and the `/jot-attach` and `/jot-plan` Claude Code skills.
+A combined CLI and minimal web studio for writing short technical markdown notes (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with a minimisable live terminal, a Claude chat panel, and the `/jot-attach` and `/jot-plan` Claude Code skills.
 
 ![jot studio: jots and plans on the left, the jot in the centre, diagrams on the right](docs/screenshots/01-three-pane.png)
 
@@ -10,8 +10,8 @@ The web studio is laid out like an Obsidian vault:
 
 | Pane | What's there |
 |------|--------------|
-| **Left sidebar** | Search, **Jots** (word count, diagrams, linked plans), **Plans** (OpenSpec changes with task progress), **Specs** |
-| **Centre** | The open jot or OpenSpec change as a full page (edit or reading view). Changes show proposal, design, tasks and spec deltas, all **editable** |
+| **Left sidebar** | Search, **Jots** (word count, diagrams, where their plans are), **Plans** (OpenSpec changes with status and task progress, archived ones folded away), **Specs** |
+| **Centre** | The open jot or OpenSpec change as a full page (edit or reading view). Changes show proposal, design, tasks and spec deltas, **read-only unless you unlock them** |
 | **Right sidebar** | **Diagrams** (thumbnails of `jots/diagrams/`; drag one into the jot or click + to insert) and **Chat** |
 | **Terminal drawer** | A real PTY at the bottom. Minimise it to a one-line strip; it keeps running |
 
@@ -24,15 +24,37 @@ Keyboard shortcuts (`Mod` is ⌘ on macOS, Ctrl elsewhere):
 | `Mod+Shift+\` | Toggle the right sidebar |
 | `Mod+Shift+L` | Open chat |
 | `Mod+E` | Switch between editing and reading view |
+| `[[` | Link another jot (autocomplete) |
 | `Mod+S` | Create a new jot (existing jots and plan files autosave) |
 
 Panel sizes and open/closed state are remembered per browser. Files changed on disk (by Claude, OpenSpec or your editor) refresh live.
+
+### Linking jots
+
+Type `[[` in a jot to link another jot: pick one from the list and jot writes `[[slug]]`. `[[slug|label]]` shows your own text, and a title works too (`[[API rate limiter]]`). In reading view links open the jot, and links to jots that don't exist yet show dashed. The foot of each jot lists what it **links to** and what it's **referenced by**.
+
+Links are between jots only: plans are tracked separately (below). `/jot-attach` follows a jot's links one level deep, so Claude gets the jots it builds on.
+
+![A jot linking two others, with one link to a jot that doesn't exist yet](docs/screenshots/10-jot-links.png)
 
 ### Jot → plan
 
 Click **Plan this →** on a jot. jot runs `/jot-plan <slug>` in the terminal, and Claude follows OpenSpec's propose workflow with the jot and its diagrams as context. The new change records `> Source jot: jots/<slug>.md`, the jot's frontmatter gains `plans: [<change>]`, and each links to the other: the jot lists its plans at the foot of the page, and the plan shows *From <jot>* above its files. You can also create an empty change with the **+** next to *Plans*.
 
-In a plan, tick tasks straight from the checklist view, edit any artifact as markdown, **Validate** with `openspec validate`, and **Apply** / **Archive** via the OpenSpec skills in the terminal.
+**Tracking.** Each plan has a status worked out from its files, so it follows the work as Claude applies it:
+
+| Status | Meaning |
+|--------|---------|
+| **Proposed** | No tasks ticked yet |
+| **In progress** | Some tasks done (shown as `3/8`) |
+| **Done** | Every task ticked, ready to archive |
+| **Shipped** | Archived by OpenSpec (`changes/archive/<date>-<name>`) |
+
+The status shows next to the plan in the sidebar, at the top of the plan, on the jot it came from (in the sidebar and at the foot of the page) and in `jot list`. Archived plans stay linked to their jot, with the date they shipped.
+
+![A jot with one plan in progress and one shipped](docs/screenshots/11-plan-tracking.png)
+
+**Plans are records.** A plan captures what was decided, so it opens read-only. **Apply** and **Archive** run the OpenSpec skills in the terminal, and Claude ticks tasks as it goes. To fix a typo or tick a task by hand, click the lock to unlock it (autosave is on while unlocked). Archived plans can't be edited at all. For a change of direction, write a new jot and plan that instead; the chat's *Write a follow-up jot* action helps.
 
 ![An OpenSpec change open in the centre pane](docs/screenshots/04-plan-tasks.png)
 
@@ -53,16 +75,15 @@ Chat uses your existing Claude Code sign-in and is billed like any Claude Code s
   - `jots/` — Markdown jots with YAML frontmatter
   - `jots/diagrams/` — Excalidraw `.excalidraw` source files and `.svg` renders
   - `jots/assets/` — Pasted, dropped, or uploaded images
-  - `jots/config.json` — Project settings (default `maxWords: 800`, `port: 4721`)
+  - `jots/config.json` — Project settings (`port: 4721`, `planner`)
   - `.claude/skills/jot-attach/SKILL.md` — Claude Code skill for attaching jots as context
   - `.claude/skills/jot-plan/SKILL.md` — Claude Code skill for turning a jot into an OpenSpec change
   - `openspec/` — set up with `openspec init` when you accept the prompt (or pass `--openspec`; skip with `--no-openspec`)
 - **`jot new [title]`** — Launches the focused, tweet-style markdown composer with:
-  - Live radial word counter ring enforcing the configurable max word limit (default **800 words**)
+  - `[[wiki-links]]` to other jots, with autocomplete and backlinks
   - Inline/block **LaTeX equations** (KaTeX) with live preview
   - Embedded **Excalidraw** diagram modal (click any diagram chip or "Edit in Excalidraw" to re-edit)
   - Image upload via picker, drag-and-drop, or clipboard paste
-  - System & project settings modal for adjusting `maxWords`
 - **Side-by-side Terminal & `/jot-attach`** — Real interactive PTY terminal right beside your jot so you can launch `claude` and run `/jot-attach <slug>` (or click **Attach** / **`/jot-attach`**) to pass the jot, its Excalidraw diagram semantics, and images into Claude Code as context.
 
 ## Desktop app
@@ -158,14 +179,13 @@ jot init --openspec      # set up OpenSpec without asking
 jot new
 jot new "API rate limiter"
 
-# 3. Open existing jots or list them in the terminal
+# 3. Open existing jots, or list them with their plans' status
 jot open
 jot list
 
-# 4. View or update system settings (e.g. max word limit)
+# 4. View or update settings
 jot config
-jot config maxWords 500
-jot config maxWords 800 --system
+jot config port 4800
 jot config planner none  # hide plans (or: openspec)
 ```
 

@@ -5,25 +5,23 @@ import open from "open";
 import { initJotProject } from "../core/init.js";
 import { findExistingJotsProject } from "../core/project.js";
 import {
-  clampMaxWords,
   getSystemConfigPath,
   resolveEffectiveConfig,
   writeProjectConfig,
   writeSystemConfig,
 } from "../core/config.js";
 import { JotStorage } from "../core/storage.js";
-import { initOpenSpec, openspecDir, resolveOpenSpecCli } from "../core/openspec.js";
+import { initOpenSpec, listPlans, openspecDir, resolveOpenSpecCli } from "../core/openspec.js";
 import type { ProjectPaths } from "../core/project.js";
 import fs from "node:fs";
 import readline from "node:readline/promises";
 import { startJotServer } from "../server/index.js";
-import { MAX_MAX_WORDS, MIN_MAX_WORDS } from "../shared/types.js";
 
 const program = new Command();
 
 program
   .name("jot")
-  .description("Minimal tweet-style markdown jots with Excalidraw diagrams, equations, and a Claude Code terminal")
+  .description("Minimal markdown jots with Excalidraw diagrams, equations, and a Claude Code terminal")
   .version("0.1.0");
 
 /**
@@ -93,7 +91,7 @@ program
     console.log(`  jots/                            ${rel(result.jotsDir)}`);
     console.log(`  jots/diagrams/                   Excalidraw diagrams (.excalidraw + .svg)`);
     console.log(`  jots/assets/                     Pasted & uploaded images`);
-    console.log(`  jots/config.json                 Project settings (maxWords: 800)`);
+    console.log(`  jots/config.json                 Project settings (port, planner)`);
     console.log(`  .claude/skills/jot-attach/       Claude Code /jot-attach skill`);
     await maybeInitOpenSpec(result, cmdOpts.openspec);
     console.log("\nNext steps:");
@@ -148,7 +146,6 @@ async function launchWorkspace(opts: {
 
   console.log(`\njot studio running at ${targetUrl.toString()}`);
   console.log(`  workspace : ${paths.jotsDir}`);
-  console.log(`  word limit: ${effective.maxWords} words`);
   console.log(`  skill     : /jot-attach`);
   console.log("\nPress Ctrl+C to stop.\n");
 
@@ -210,23 +207,29 @@ program
       console.error("No jots/ folder found. Run `jot init` first.");
       process.exit(1);
     }
-    const { effective } = resolveEffectiveConfig(paths.configPath);
     const storage = new JotStorage(paths);
     const jots = storage.listJots();
     if (jots.length === 0) {
       console.log("No jots yet. Run `jot new` to write your first jot.");
       return;
     }
-    console.log(`Jots in ${path.relative(process.cwd(), paths.jotsDir) || "jots/"} (limit: ${effective.maxWords} words):\n`);
+    console.log(`Jots in ${path.relative(process.cwd(), paths.jotsDir) || "jots/"}:\n`);
+    const plans = listPlans(paths, jots);
     for (const j of jots) {
       const diag = j.diagrams.length > 0 ? `  [${j.diagrams.length} diagram${j.diagrams.length > 1 ? "s" : ""}]` : "";
-      console.log(`  ${j.slug.padEnd(28)} ${String(j.wordCount).padStart(4)}/${effective.maxWords}w  ${j.title}${diag}`);
+      const linked = plans.filter((p) => p.sourceJots.includes(j.slug) || j.plans.includes(p.name));
+      const tracking = linked
+        .map((p) =>
+          p.status === "in-progress" && p.tasksTotal > 0 ? `${p.name}: ${p.tasksDone}/${p.tasksTotal}` : `${p.name}: ${p.status}`
+        )
+        .join(", ");
+      console.log(`  ${j.slug.padEnd(28)} ${String(j.wordCount).padStart(5)}w  ${j.title}${diag}${tracking ? `  → ${tracking}` : ""}`);
     }
   });
 
 program
   .command("config [key] [value]")
-  .description("View or update jot system settings (e.g. `jot config maxWords 500`)")
+  .description("View or update jot system settings (e.g. `jot config planner none`)")
   .option("--system", "Only modify the global system config (~/.config/jot/config.json)")
   .option("--project", "Only modify this project's jots/config.json")
   .action(
@@ -240,7 +243,6 @@ program
       if (!key) {
         const cfg = resolveEffectiveConfig(paths?.configPath ?? "");
         console.log("Effective jot settings:");
-        console.log(`  maxWords : ${cfg.effective.maxWords} (allowed: ${MIN_MAX_WORDS}-${MAX_MAX_WORDS})`);
         console.log(`  port     : ${cfg.effective.port}`);
         console.log(`  planner  : ${cfg.effective.planner}`);
         console.log(`\nSystem config : ${getSystemConfigPath()}`);
@@ -250,8 +252,8 @@ program
         return;
       }
 
-      if (key !== "maxWords" && key !== "port" && key !== "planner") {
-        console.error(`Unknown setting "${key}". Supported settings: maxWords, port, planner.`);
+      if (key !== "port" && key !== "planner") {
+        console.error(`Unknown setting "${key}". Supported settings: port, planner.`);
         process.exit(1);
       }
 
@@ -281,10 +283,7 @@ program
         process.exit(1);
       }
 
-      const patch =
-        key === "maxWords"
-          ? { maxWords: clampMaxWords(num) }
-          : { port: Math.max(1024, Math.min(65535, Math.round(num))) };
+      const patch = { port: Math.max(1024, Math.min(65535, Math.round(num))) };
 
       if (updateSystem) {
         writeSystemConfig(patch);
@@ -293,8 +292,7 @@ program
         writeProjectConfig(paths.configPath, patch);
       }
 
-      const nextVal = key === "maxWords" ? patch.maxWords : patch.port;
-      console.log(`Updated ${key} = ${nextVal}`);
+      console.log(`Updated ${key} = ${patch.port}`);
     }
   );
 

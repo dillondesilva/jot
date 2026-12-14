@@ -232,6 +232,11 @@ export function writeOpenSpecFile(paths: ProjectPaths, relPath: string, content:
     throw new Error("OpenSpec is not set up in this project yet.");
   }
   const target = resolveOpenSpecPath(paths, relPath);
+  // Archived changes are the record of what shipped: never rewrite them from jot
+  const normalized = path.posix.normalize(relPath.replace(/\\/g, "/"));
+  if (normalized.startsWith("changes/archive/")) {
+    throw new Error("Archived changes are read-only.");
+  }
   if (Buffer.byteLength(content, "utf8") > 2 * 1024 * 1024) {
     throw new Error("File is too large (2 MB max).");
   }
@@ -286,68 +291,116 @@ export function countTasks(markdown: string): { done: number; total: number } {
 
 const JOT_MENTION_REGEX = /jots\/([a-z0-9][a-z0-9-_]{0,79})\.md/g;
 
+const ARCHIVE_DIR_REGEX = /^(\d{4}-\d{2}-\d{2})-(.+)$/;
+
+/** `created: 2026-01-31` from a change's .openspec.yaml. */
+function readCreatedDate(dir: string): string | null {
+  const meta = path.join(dir, ".openspec.yaml");
+  if (!fs.existsSync(meta)) return null;
+  const created = fs.readFileSync(meta, "utf8").match(/^created:\s*["']?(\d{4}-\d{2}-\d{2})/m)?.[1];
+  return created ?? null;
+}
+
+function readChange(
+  dir: string,
+  id: string,
+  name: string,
+  archivedAt: string | null,
+  jots: JotSummary[]
+): PlanSummary {
+  const jotSlugs = new Set(jots.map((j) => j.slug));
+  const rel = (f: string) => `changes/${id}/${f}`;
+
+  const artifacts: PlanArtifact[] = STANDARD_ARTIFACTS.map(({ file, kind }) => ({
+    path: rel(file),
+    label: file,
+    kind,
+  }));
+  const specFiles = walkMarkdown(path.join(dir, "specs"), dir);
+  for (const f of specFiles) {
+    artifacts.push({ path: rel(f), label: f, kind: "spec" });
+  }
+  const otherFiles = walkMarkdown(dir, dir).filter(
+    (f) => !f.startsWith("specs/") && !STANDARD_ARTIFACTS.some((a) => a.file === f)
+  );
+  for (const f of otherFiles) {
+    artifacts.push({ path: rel(f), label: f, kind: "other" });
+  }
+
+  const read = (f: string) => {
+    const p = path.join(dir, f);
+    return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : "";
+  };
+  const proposal = read("proposal.md");
+  const tasks = countTasks(read("tasks.md"));
+
+  const dirStat = fs.statSync(dir);
+  let updatedAt = dirStat.mtime.getTime();
+  const sourceJots = new Set<string>();
+  for (const f of [...STANDARD_ARTIFACTS.map((a) => a.file), ...specFiles, ...otherFiles]) {
+    const p = path.join(dir, f);
+    if (!fs.existsSync(p)) continue;
+    updatedAt = Math.max(updatedAt, fs.statSync(p).mtime.getTime());
+    for (const m of fs.readFileSync(p, "utf8").matchAll(JOT_MENTION_REGEX)) {
+      if (jotSlugs.has(m[1])) sourceJots.add(m[1]);
+    }
+  }
+  for (const jot of jots) {
+    if (jot.plans.includes(name)) sourceJots.add(jot.slug);
+  }
+
+  const status: PlanSummary["status"] = archivedAt
+    ? "archived"
+    : tasks.total > 0 && tasks.done === tasks.total
+      ? "done"
+      : tasks.done > 0
+        ? "in-progress"
+        : "proposed";
+
+  return {
+    id,
+    name,
+    status,
+    createdAt: readCreatedDate(dir) ?? new Date(dirStat.birthtimeMs || dirStat.mtimeMs).toISOString().slice(0, 10),
+    archivedAt,
+    title: headingTitle(proposal) ?? humanize(name),
+    excerpt: sectionExcerpt(proposal, "Why"),
+    tasksDone: tasks.done,
+    tasksTotal: tasks.total,
+    artifacts,
+    updatedAt: new Date(updatedAt).toISOString(),
+    sourceJots: [...sourceJots],
+  };
+}
+
+/** Active changes, then archived ones (`changes/archive/<date>-<name>`), newest first. */
 export function listPlans(paths: ProjectPaths, jots: JotSummary[]): PlanSummary[] {
   const changesDir = path.join(openspecDir(paths), "changes");
   if (!fs.existsSync(changesDir)) return [];
-  const jotSlugs = new Set(jots.map((j) => j.slug));
-  const plans: PlanSummary[] = [];
+  const active: PlanSummary[] = [];
+  const archived: PlanSummary[] = [];
 
   for (const entry of fs.readdirSync(changesDir, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name === "archive" || entry.name.startsWith(".")) continue;
-    const name = entry.name;
-    const dir = path.join(changesDir, name);
-    const rel = (f: string) => `changes/${name}/${f}`;
-
-    const artifacts: PlanArtifact[] = STANDARD_ARTIFACTS.map(({ file, kind }) => ({
-      path: rel(file),
-      label: file,
-      kind,
-    }));
-    const specFiles = walkMarkdown(path.join(dir, "specs"), dir);
-    for (const f of specFiles) {
-      artifacts.push({ path: rel(f), label: f, kind: "spec" });
-    }
-    const otherFiles = walkMarkdown(dir, dir).filter(
-      (f) => !f.startsWith("specs/") && !STANDARD_ARTIFACTS.some((a) => a.file === f)
-    );
-    for (const f of otherFiles) {
-      artifacts.push({ path: rel(f), label: f, kind: "other" });
-    }
-
-    const read = (f: string) => {
-      const p = path.join(dir, f);
-      return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : "";
-    };
-    const proposal = read("proposal.md");
-    const tasks = countTasks(read("tasks.md"));
-
-    let updatedAt = fs.statSync(dir).mtime.getTime();
-    const sourceJots = new Set<string>();
-    for (const f of [...STANDARD_ARTIFACTS.map((a) => a.file), ...specFiles, ...otherFiles]) {
-      const p = path.join(dir, f);
-      if (!fs.existsSync(p)) continue;
-      updatedAt = Math.max(updatedAt, fs.statSync(p).mtime.getTime());
-      for (const m of fs.readFileSync(p, "utf8").matchAll(JOT_MENTION_REGEX)) {
-        if (jotSlugs.has(m[1])) sourceJots.add(m[1]);
-      }
-    }
-    for (const jot of jots) {
-      if (jot.plans.includes(name)) sourceJots.add(jot.slug);
-    }
-
-    plans.push({
-      name,
-      title: headingTitle(proposal) ?? humanize(name),
-      excerpt: sectionExcerpt(proposal, "Why"),
-      tasksDone: tasks.done,
-      tasksTotal: tasks.total,
-      artifacts,
-      updatedAt: new Date(updatedAt).toISOString(),
-      sourceJots: [...sourceJots],
-    });
+    active.push(readChange(path.join(changesDir, entry.name), entry.name, entry.name, null, jots));
   }
 
-  return plans.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const archiveDir = path.join(changesDir, "archive");
+  if (fs.existsSync(archiveDir)) {
+    for (const entry of fs.readdirSync(archiveDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const match = entry.name.match(ARCHIVE_DIR_REGEX);
+      const name = match ? match[2] : entry.name;
+      const archivedAt = match
+        ? match[1]
+        : fs.statSync(path.join(archiveDir, entry.name)).mtime.toISOString().slice(0, 10);
+      archived.push(readChange(path.join(archiveDir, entry.name), `archive/${entry.name}`, name, archivedAt, jots));
+    }
+  }
+
+  active.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  archived.sort((a, b) => (b.archivedAt ?? "").localeCompare(a.archivedAt ?? ""));
+  return [...active, ...archived];
 }
 
 export function listSpecs(paths: ProjectPaths): SpecSummary[] {

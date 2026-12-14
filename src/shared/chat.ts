@@ -5,7 +5,7 @@ export type ChatMode = "ask" | "auto-edit";
 /** What the user has open, attached to each message as context chips. */
 export interface ChatContext {
   jot?: { slug: string; title: string; dirty?: boolean };
-  plan?: { name: string; path: string };
+  plan?: { name: string; path: string; status?: "proposed" | "in-progress" | "done" | "archived" };
   selection?: string;
   diagrams?: string[];
 }
