@@ -15,9 +15,25 @@ import {
 import { JotStorage, resolveSafeChild } from "../core/storage.js";
 import { writeJotAttachSkill } from "../core/skill.js";
 import {
+  createPlan,
+  getPlannerStatus,
+  initOpenSpec,
+  listPlans,
+  listSpecs,
+  openspecDir,
+  readOpenSpecFile,
+  resolveOpenSpecCli,
+  validatePlan,
+  withPlanLinks,
+  writeOpenSpecFile,
+} from "../core/openspec.js";
+import { createWorkspaceWatcher } from "./watcher.js";
+import { attachChatServer } from "./chat.js";
+import {
   MAX_MAX_WORDS,
   MIN_MAX_WORDS,
   type JotConfigResponse,
+  type PlansResponse,
   type SaveDiagramPayload,
   type SaveJotPayload,
 } from "../shared/types.js";
@@ -57,6 +73,11 @@ function resolveShell(): string {
   }
   if (fs.existsSync("/bin/bash")) return "/bin/bash";
   return "/bin/sh";
+}
+
+/** Quote a string for POSIX shells. */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 export interface JotServerOptions {
@@ -106,20 +127,38 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
   });
 
   app.patch("/api/config", (req, res) => {
-    const body = req.body as { maxWords?: unknown; scope?: "project" | "system" | "both" };
-    if (typeof body.maxWords !== "number" || !Number.isFinite(body.maxWords)) {
-      res.status(400).json({ error: `maxWords must be a number between ${MIN_MAX_WORDS} and ${MAX_MAX_WORDS}.` });
+    const body = req.body as {
+      maxWords?: unknown;
+      planner?: unknown;
+      scope?: "project" | "system" | "both";
+    };
+    const patch: { maxWords?: number; planner?: "openspec" | "none" } = {};
+    if (body.maxWords !== undefined) {
+      if (typeof body.maxWords !== "number" || !Number.isFinite(body.maxWords)) {
+        res.status(400).json({ error: `maxWords must be a number between ${MIN_MAX_WORDS} and ${MAX_MAX_WORDS}.` });
+        return;
+      }
+      patch.maxWords = clampMaxWords(body.maxWords);
+    }
+    if (body.planner !== undefined) {
+      if (body.planner !== "openspec" && body.planner !== "none") {
+        res.status(400).json({ error: 'planner must be "openspec" or "none".' });
+        return;
+      }
+      patch.planner = body.planner;
+    }
+    if (Object.keys(patch).length === 0) {
+      res.status(400).json({ error: "Nothing to update." });
       return;
     }
 
-    const clamped = clampMaxWords(body.maxWords);
     const scope = body.scope ?? "both";
 
     if (scope === "system" || scope === "both") {
-      writeSystemConfig({ maxWords: clamped });
+      writeSystemConfig(patch);
     }
     if (scope === "project" || scope === "both") {
-      writeProjectConfig(paths.configPath, { maxWords: clamped });
+      writeProjectConfig(paths.configPath, patch);
     }
 
     const cfg = resolveEffectiveConfig(paths.configPath);
@@ -139,8 +178,14 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     res.json({ ok: true, skillPath: paths.skillPath });
   });
 
+  /** Jots with plan links resolved in both directions (frontmatter + plan mentions). */
+  const linkedJots = () => {
+    const jots = storage.listJots();
+    return withPlanLinks(jots, listPlans(paths, jots));
+  };
+
   app.get("/api/jots", (_req, res) => {
-    res.json({ jots: storage.listJots() });
+    res.json({ jots: linkedJots() });
   });
 
   app.get("/api/jots/:slug", (req, res) => {
@@ -150,7 +195,8 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         res.status(404).json({ error: `Jot "${req.params.slug}" not found.` });
         return;
       }
-      res.json({ jot: doc });
+      const linked = linkedJots().find((j) => j.slug === doc.slug);
+      res.json({ jot: { ...doc, plans: linked?.plans ?? doc.plans } });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Invalid jot slug." });
     }
@@ -271,6 +317,114 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     }
   });
 
+  /* ---------- OpenSpec plans ---------- */
+
+  const plansPayload = async (): Promise<PlansResponse> => {
+    const { effective } = resolveEffectiveConfig(paths.configPath);
+    const jots = storage.listJots();
+    return {
+      status: await getPlannerStatus(paths, effective.planner),
+      plans: listPlans(paths, jots),
+      specs: listSpecs(paths),
+    };
+  };
+
+  app.get("/api/plans", async (_req, res) => {
+    try {
+      res.json(await plansPayload());
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Failed to list plans." });
+    }
+  });
+
+  app.post("/api/plans/init", async (_req, res) => {
+    try {
+      const output = await initOpenSpec(paths);
+      res.json({ ...(await plansPayload()), output });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "openspec init failed." });
+    }
+  });
+
+  app.post("/api/plans", async (req, res) => {
+    try {
+      const body = req.body as { name?: unknown; sourceJot?: unknown };
+      if (typeof body.name !== "string") {
+        res.status(400).json({ error: "name is required." });
+        return;
+      }
+      let source: { slug: string; title: string } | undefined;
+      if (typeof body.sourceJot === "string" && body.sourceJot) {
+        const jot = storage.readJot(body.sourceJot);
+        if (!jot) {
+          res.status(404).json({ error: `Jot "${body.sourceJot}" not found.` });
+          return;
+        }
+        source = { slug: jot.slug, title: jot.title };
+      }
+      await createPlan(paths, body.name, source);
+      if (source) storage.linkPlan(source.slug, body.name);
+      const plan = (await plansPayload()).plans.find((p) => p.name === body.name);
+      res.json({ plan });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create plan." });
+    }
+  });
+
+  app.post("/api/plans/:name/validate", async (req, res) => {
+    try {
+      res.json(await validatePlan(paths, req.params.name));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Validation failed." });
+    }
+  });
+
+  app.get("/api/openspec/file", (req, res) => {
+    try {
+      res.json({ file: readOpenSpecFile(paths, String(req.query.path ?? "")) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not read file." });
+    }
+  });
+
+  app.put("/api/openspec/file", (req, res) => {
+    try {
+      const body = req.body as { path?: unknown; content?: unknown };
+      if (typeof body.path !== "string" || typeof body.content !== "string") {
+        res.status(400).json({ error: "path and content are required." });
+        return;
+      }
+      res.json({ file: writeOpenSpecFile(paths, body.path, body.content) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not save file." });
+    }
+  });
+
+  /* ---------- live workspace events (SSE) ---------- */
+
+  const watcher = createWorkspaceWatcher({
+    jotsDir: paths.jotsDir,
+    openspecDir: openspecDir(paths),
+    projectRoot: paths.projectRoot,
+  });
+
+  app.get("/api/events", (req, res) => {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+    });
+    res.write(": connected\n\n");
+    const unsubscribe = watcher.subscribe((events) => {
+      res.write(`data: ${JSON.stringify(events)}\n\n`);
+    });
+    const keepAlive = setInterval(() => res.write(": ping\n\n"), 25_000);
+    req.on("close", () => {
+      clearInterval(keepAlive);
+      unsubscribe();
+    });
+  });
+
   const uiDistDir = findUiDistDir();
   if (uiDistDir) {
     app.use(express.static(uiDistDir));
@@ -287,8 +441,14 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
   const wss = new WebSocketServer({ noServer: true });
   const activePtys = new Set<pty.IPty>();
 
+  const chat = attachChatServer({ projectRoot: paths.projectRoot, isLocalOrigin });
+
   server.on("upgrade", (req, socket, head) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (reqUrl.pathname === "/ws/chat") {
+      chat.handleUpgrade(req, socket, head);
+      return;
+    }
     if (reqUrl.pathname !== "/ws/terminal") {
       socket.destroy();
       return;
@@ -313,6 +473,11 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     }
     cleanEnv.TERM = "xterm-256color";
     cleanEnv.COLORTERM = "truecolor";
+    // Make the OpenSpec CLI bundled with jot available in the terminal
+    const openspecCli = resolveOpenSpecCli();
+    if (openspecCli?.binDir) {
+      cleanEnv.PATH = `${openspecCli.binDir}${path.delimiter}${cleanEnv.PATH ?? ""}`;
+    }
 
     let term: pty.IPty;
     try {
@@ -359,6 +524,13 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         };
         if (msg.type === "input" && typeof msg.data === "string") {
           term.write(msg.data);
+        } else if (msg.type === "claude-command" && typeof msg.data === "string" && msg.data.startsWith("/")) {
+          // If the shell itself is in the foreground, start Claude Code with the
+          // command as its first prompt; otherwise type into the running claude.
+          const foreground = path.basename(term.process || "");
+          const shellName = path.basename(shell);
+          const atShellPrompt = foreground === shellName || ["bash", "zsh", "sh", "fish", "dash"].includes(foreground);
+          term.write(atShellPrompt ? `claude ${shellQuote(msg.data)}\r` : `${msg.data}\r`);
         } else if (
           msg.type === "resize" &&
           typeof msg.cols === "number" &&
@@ -393,6 +565,8 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     port: boundPort,
     url,
     close: async () => {
+      watcher.close();
+      chat.close();
       for (const term of activePtys) {
         try {
           term.kill();

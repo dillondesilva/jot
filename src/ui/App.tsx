@@ -1,21 +1,61 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { Feather, Plus, Settings, Terminal as TerminalIcon } from "lucide-react";
-import { DEFAULT_MAX_WORDS, type JotConfigResponse, type JotSummary } from "@shared/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  MessageSquare,
+  PanelLeft,
+  PanelRight,
+  PenTool,
+  Settings,
+  Terminal as TerminalIcon,
+} from "lucide-react";
+import {
+  DEFAULT_MAX_WORDS,
+  type DiagramSummary,
+  type JotConfigResponse,
+  type JotSummary,
+  type PlanArtifact,
+  type PlannerStatus,
+  type PlanSummary,
+  type SpecSummary,
+} from "@shared/types";
+import { countJotWords, extractReferencedDiagrams } from "@shared/wordCount";
 import { jotApi } from "@/lib/api";
+import { useDragResize, useLayoutState, type RightTab } from "@/lib/layout";
 import { Button } from "@/components/ui/button";
-import { JotSidebar } from "@/components/JotSidebar";
-import { JotEditor } from "@/components/JotEditor";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { LeftSidebar, type WorkspaceView } from "@/components/LeftSidebar";
+import { JotEditor, type JotEditorHandle } from "@/components/JotEditor";
+import { PlanEditor } from "@/components/PlanEditor";
+import { DiagramsPanel, diagramEmbed } from "@/components/DiagramsPanel";
+import { ChatPanel, type ChatSurfaceContext } from "@/components/ChatPanel";
+import type { ChatContext } from "@shared/chat";
+import { ExcalidrawModal } from "@/components/ExcalidrawModal";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { TerminalPane, type TerminalPaneHandle } from "@/components/TerminalPane";
 import { cn } from "@/lib/utils";
 
+const TERMINAL_STRIP_HEIGHT = 30;
+
+function slugifyPlanName(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+}
+
 export function App() {
   const [config, setConfig] = useState<JotConfigResponse | null>(null);
   const [jots, setJots] = useState<JotSummary[]>([]);
+  const [diagrams, setDiagrams] = useState<DiagramSummary[]>([]);
+  const [plans, setPlans] = useState<PlanSummary[]>([]);
+  const [specs, setSpecs] = useState<SpecSummary[]>([]);
+  const [planner, setPlanner] = useState<PlannerStatus | null>(null);
+  const [initializingPlanner, setInitializingPlanner] = useState(false);
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
 
-  const [activeSlug, setActiveSlug] = useState<string | null>(null);
+  const [view, setView] = useState<WorkspaceView>({ kind: "jot", slug: null });
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [isDirty, setIsDirty] = useState(false);
@@ -23,15 +63,32 @@ export function App() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
 
+  const [diagramVersion, setDiagramVersion] = useState(0);
+  const [planReloadToken, setPlanReloadToken] = useState(0);
+  const [diagramModal, setDiagramModal] = useState<{ open: boolean; name: string | null }>({
+    open: false,
+    name: null,
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [mobilePane, setMobilePane] = useState<"editor" | "terminal">("editor");
-  const [splitPercent, setSplitPercent] = useState(56);
+  const [newPlanOpen, setNewPlanOpen] = useState(false);
+  const [newPlanName, setNewPlanName] = useState("");
+  const [newPlanError, setNewPlanError] = useState<string | null>(null);
 
+  const { layout, update, toggle, resize } = useLayoutState();
   const terminalRef = useRef<TerminalPaneHandle | null>(null);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const isResizingRef = useRef(false);
+  const editorRef = useRef<JotEditorHandle | null>(null);
 
+  const activeSlug = view.kind === "jot" ? view.slug : null;
   const maxWords = config?.effective.maxWords ?? DEFAULT_MAX_WORDS;
+  const plannerReady = Boolean(planner && planner.planner !== "none" && planner.initialized);
+
+  // Refs so watcher callbacks see current state without resubscribing
+  const stateRef = useRef({ view, isDirty });
+  stateRef.current = { view, isDirty };
+  const draftRef = useRef({ title, body });
+  draftRef.current = { title, body };
+
+  /* ---------------- data loading ---------------- */
 
   const refreshJots = useCallback(async () => {
     const list = await jotApi.listJots();
@@ -39,10 +96,26 @@ export function App() {
     return list;
   }, []);
 
+  const refreshDiagrams = useCallback(async () => {
+    setDiagrams(await jotApi.listDiagrams());
+  }, []);
+
+  const refreshPlans = useCallback(async () => {
+    try {
+      const res = await jotApi.getPlans();
+      setPlanner(res.status);
+      setPlans(res.plans);
+      setSpecs(res.specs);
+      return res;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const loadJot = useCallback(async (slug: string) => {
     setSaveError(null);
     const doc = await jotApi.getJot(slug);
-    setActiveSlug(doc.slug);
+    setView({ kind: "jot", slug: doc.slug });
     setTitle(doc.title);
     setBody(doc.body);
     setIsDirty(false);
@@ -50,7 +123,7 @@ export function App() {
   }, []);
 
   const startNewJot = useCallback((initialTitle = "") => {
-    setActiveSlug(null);
+    setView({ kind: "jot", slug: null });
     setTitle(initialTitle);
     setBody("");
     setIsDirty(false);
@@ -58,14 +131,65 @@ export function App() {
     setLastSavedAt(null);
   }, []);
 
+  /** Guard against losing unsaved edits when switching documents. */
+  const confirmLeave = useCallback(() => {
+    if (view.kind !== "jot") return true; // PlanEditor flushes its own edits on unmount
+    if (!isDirty) return true;
+    if (view.slug && countJotWords(body) <= maxWords) {
+      // Autosaved jot: write the pending edit in the background and move on
+      void jotApi.saveJot({ slug: view.slug, title, body }).then(() => refreshJots(), () => undefined);
+      return true;
+    }
+    return window.confirm(
+      view.slug ? "This jot is over the word limit and can't be saved. Discard your edits?" : "Discard this unsaved draft?"
+    );
+  }, [view, isDirty, body, title, maxWords, refreshJots]);
+
+  const openJot = useCallback(
+    (slug: string) => {
+      if (view.kind === "jot" && view.slug === slug) return;
+      if (!confirmLeave()) return;
+      void loadJot(slug);
+    },
+    [view, confirmLeave, loadJot]
+  );
+
+  const openPlan = useCallback(
+    (plan: PlanSummary, artifactPath?: string) => {
+      const path =
+        artifactPath ??
+        plan.artifacts.find((a) => a.kind === "proposal")?.path ??
+        plan.artifacts[0]?.path ??
+        `changes/${plan.name}/proposal.md`;
+      if (view.kind === "plan" && view.name === plan.name && view.path === path) return;
+      if (!confirmLeave()) return;
+      setView({ kind: "plan", name: plan.name, path });
+    },
+    [view, confirmLeave]
+  );
+
+  const openSpec = useCallback(
+    (spec: SpecSummary) => {
+      if (!confirmLeave()) return;
+      setView({ kind: "spec", name: spec.name, path: spec.path });
+    },
+    [confirmLeave]
+  );
+
   useEffect(() => {
     let cancelled = false;
     async function boot() {
       try {
-        const [cfg, list] = await Promise.all([jotApi.getConfig(), jotApi.listJots()]);
+        const [cfg, list, diags] = await Promise.all([
+          jotApi.getConfig(),
+          jotApi.listJots(),
+          jotApi.listDiagrams(),
+        ]);
         if (cancelled) return;
         setConfig(cfg);
         setJots(list);
+        setDiagrams(diags);
+        void refreshPlans();
 
         const params = new URLSearchParams(window.location.search);
         const mode = params.get("mode");
@@ -90,31 +214,64 @@ export function App() {
           setBootError(err instanceof Error ? err.message : "Could not connect to jot server.");
         }
       } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+        if (!cancelled) setLoading(false);
       }
     }
     void boot();
     return () => {
       cancelled = true;
     };
-  }, [loadJot, startNewJot]);
+  }, [loadJot, startNewJot, refreshPlans]);
+
+  // Live file watcher: Claude, OpenSpec and git can all change files under us
+  useEffect(() => {
+    return jotApi.subscribeWorkspaceEvents((events) => {
+      const scopes = new Set(events.map((e) => e.scope));
+      if (scopes.has("jots")) {
+        void refreshJots();
+        const { view: v, isDirty: dirty } = stateRef.current;
+        if (v.kind === "jot" && v.slug && !dirty && events.some((e) => e.path === `${v.slug}.md`)) {
+          void jotApi
+            .getJot(v.slug)
+            .then((doc) => {
+              if (stateRef.current.isDirty) return;
+              setTitle(doc.title);
+              setBody(doc.body);
+              setLastSavedAt(doc.updatedAt);
+            })
+            .catch(() => undefined);
+        }
+      }
+      if (scopes.has("diagrams")) {
+        void refreshDiagrams();
+        setDiagramVersion((v) => v + 1);
+      }
+      if (scopes.has("plans") || scopes.has("jots")) {
+        void refreshPlans();
+      }
+      if (scopes.has("plans")) {
+        setPlanReloadToken((t) => t + 1);
+      }
+    });
+  }, [refreshJots, refreshDiagrams, refreshPlans]);
+
+  /* ---------------- jot actions ---------------- */
 
   const handleSave = useCallback(async (): Promise<string | null> => {
     setIsSaving(true);
     setSaveError(null);
+    const snapshot = { title, body };
     try {
-      const saved = await jotApi.saveJot({
-        slug: activeSlug ?? undefined,
-        title,
-        body,
-      });
-      setActiveSlug(saved.slug);
-      setTitle(saved.title);
-      setBody(saved.body);
-      setIsDirty(false);
+      const saved = await jotApi.saveJot({ slug: activeSlug ?? undefined, ...snapshot });
+      setView({ kind: "jot", slug: saved.slug });
       setLastSavedAt(saved.updatedAt);
+      // Only adopt the server's copy if nothing was typed while saving
+      const latest = draftRef.current;
+      if (latest.title === snapshot.title && latest.body === snapshot.body) {
+        setTitle(saved.title);
+        setBody(saved.body);
+        setIsDirty(false);
+      }
       await refreshJots();
       return saved.slug;
     } catch (err) {
@@ -130,63 +287,163 @@ export function App() {
       await jotApi.deleteJot(slugToDelete);
       const list = await refreshJots();
       if (slugToDelete === activeSlug) {
-        if (list.length > 0) {
-          await loadJot(list[0].slug);
-        } else {
-          startNewJot();
-        }
+        if (list.length > 0) await loadJot(list[0].slug);
+        else startNewJot();
       }
     },
     [activeSlug, loadJot, refreshJots, startNewJot]
   );
 
-  const handleAttachToTerminal = useCallback(async () => {
-    let targetSlug = activeSlug;
-    if (!targetSlug || isDirty) {
-      const savedSlug = await handleSave();
-      if (!savedSlug) return;
-      targetSlug = savedSlug;
-    }
-    setMobilePane("terminal");
-    terminalRef.current?.sendCommand(`/jot-attach ${targetSlug}`, true);
+  const ensureSavedSlug = useCallback(async (): Promise<string | null> => {
+    if (activeSlug && !isDirty) return activeSlug;
+    return handleSave();
   }, [activeSlug, isDirty, handleSave]);
 
-  // Keyboard shortcut: Cmd/Ctrl + S to save
+  // Autosave existing jots shortly after typing stops (new drafts are created with ⌘S)
+  useEffect(() => {
+    if (view.kind !== "jot" || !view.slug || !isDirty || isSaving) return;
+    if (countJotWords(body) > maxWords) return;
+    const timer = window.setTimeout(() => void handleSave(), 700);
+    return () => window.clearTimeout(timer);
+  }, [view, isDirty, isSaving, title, body, maxWords, handleSave]);
+
+  const runInTerminal = useCallback(
+    (command: string) => {
+      update({ terminalOpen: true });
+      // Let the drawer expand (and xterm fit) before typing into it
+      window.setTimeout(() => terminalRef.current?.sendClaudeCommand(command), 60);
+    },
+    [update]
+  );
+
+  const handleAttachToTerminal = useCallback(async () => {
+    const slug = await ensureSavedSlug();
+    if (slug) runInTerminal(`/jot-attach ${slug}`);
+  }, [ensureSavedSlug, runInTerminal]);
+
+  const handlePlanJot = useCallback(async () => {
+    const slug = await ensureSavedSlug();
+    if (slug) runInTerminal(`/jot-plan ${slug}`);
+  }, [ensureSavedSlug, runInTerminal]);
+
+  /* ---------------- planner actions ---------------- */
+
+  const handleInitPlanner = useCallback(async () => {
+    setInitializingPlanner(true);
+    try {
+      const res = await jotApi.initPlanner();
+      setPlanner(res.status);
+      setPlans(res.plans);
+      setSpecs(res.specs);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "OpenSpec setup failed.");
+    } finally {
+      setInitializingPlanner(false);
+    }
+  }, []);
+
+  const handleCreatePlan = useCallback(async () => {
+    const name = slugifyPlanName(newPlanName);
+    if (!name) {
+      setNewPlanError("Give the change a name, e.g. add-rate-limiter.");
+      return;
+    }
+    try {
+      const plan = await jotApi.createPlan(name);
+      await refreshPlans();
+      setNewPlanOpen(false);
+      setNewPlanName("");
+      setNewPlanError(null);
+      openPlan(plan);
+    } catch (err) {
+      setNewPlanError(err instanceof Error ? err.message : "Could not create plan.");
+    }
+  }, [newPlanName, refreshPlans, openPlan]);
+
+  /* ---------------- keyboard shortcuts ---------------- */
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      const mod = e.metaKey || e.ctrlKey;
+      if (e.ctrlKey && e.code === "Backquote") {
+        e.preventDefault();
+        e.stopPropagation();
+        toggle("terminalOpen");
+        return;
+      }
+      if (mod && e.code === "Backslash") {
+        e.preventDefault();
+        e.stopPropagation();
+        toggle(e.shiftKey ? "rightOpen" : "leftOpen");
+        return;
+      }
+      if (mod && e.shiftKey && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        e.stopPropagation();
+        update({ rightOpen: true, rightTab: "chat" });
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "s" && stateRef.current.view.kind === "jot") {
         e.preventDefault();
         void handleSave();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSave]);
+    // Capture phase so shortcuts still work while xterm has focus
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [handleSave, toggle, update]);
 
-  // Resizable split pane drag handlers
-  useEffect(() => {
-    const onMouseMove = (e: MouseEvent) => {
-      if (!isResizingRef.current || !containerRef.current) return;
-      const rect = containerRef.current.getBoundingClientRect();
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      setSplitPercent(Math.max(36, Math.min(72, pct)));
-    };
-    const onMouseUp = () => {
-      isResizingRef.current = false;
-      document.body.style.cursor = "";
-    };
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-    return () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-    };
-  }, []);
+  /* ---------------- resize handles ---------------- */
+
+  const dragLeft = useDragResize("x", (start, delta) => resize("leftWidth", start + delta));
+  const dragRight = useDragResize("x", (start, delta) => resize("rightWidth", start - delta));
+  const dragTerminal = useDragResize("y", (start, delta) => resize("terminalHeight", start - delta));
+
+  /* ---------------- derived ---------------- */
+
+  const liveDiagrams = useMemo(() => extractReferencedDiagrams(body), [body]);
+  const linkedPlans = useMemo(() => {
+    if (view.kind !== "jot" || !view.slug) return [];
+    const slug = view.slug;
+    const fromFrontmatter = jots.find((j) => j.slug === slug)?.plans ?? [];
+    return plans
+      .filter((p) => p.sourceJots.includes(slug) || fromFrontmatter.includes(p.name))
+      .map((p) => ({ name: p.name, title: p.title }));
+  }, [view, jots, plans]);
+  const activePlan = view.kind === "plan" ? plans.find((p) => p.name === view.name) : undefined;
+  const activeSpec = view.kind === "spec" ? specs.find((s) => s.name === view.name) : undefined;
+
+  /** What the chat sees: the open document, editor selection and embedded diagrams. */
+  const getChatContext = useCallback((): ChatContext => {
+    if (view.kind === "jot") {
+      return {
+        jot: view.slug ? { slug: view.slug, title: title || view.slug, dirty: isDirty } : undefined,
+        selection: editorRef.current?.getSelection() || undefined,
+        diagrams: liveDiagrams.length > 0 ? liveDiagrams : undefined,
+      };
+    }
+    return { plan: { name: view.name, path: view.path } };
+  }, [view, title, isDirty, liveDiagrams]);
+
+  const chatView: ChatSurfaceContext["view"] =
+    view.kind === "jot"
+      ? { kind: "jot", slug: view.slug, title }
+      : { kind: view.kind, name: view.name, path: view.path };
+
+  const breadcrumb =
+    view.kind === "jot"
+      ? view.slug
+        ? `jots / ${view.slug}.md`
+        : "jots / new draft"
+      : `openspec / ${view.path.split("/").join(" / ")}`;
+
+  const headerBtn =
+    "rounded-md p-1.5 text-stone-400 transition-colors hover:bg-stone-200/60 hover:text-stone-800";
 
   if (bootError) {
     return (
       <div className="flex h-full items-center justify-center bg-stone-50 p-6">
-        <div className="max-w-md rounded-2xl border border-stone-200 bg-white p-6 text-center shadow-sm space-y-2">
+        <div className="max-w-md space-y-2 rounded-2xl border border-stone-200 bg-white p-6 text-center shadow-sm">
           <h1 className="text-base font-semibold text-stone-900">Jot server unavailable</h1>
           <p className="text-sm text-stone-500">{bootError}</p>
         </div>
@@ -194,152 +451,258 @@ export function App() {
     );
   }
 
+  const rightTabs: { id: RightTab; label: string; icon: typeof PenTool }[] = [
+    { id: "diagrams", label: "Diagrams", icon: PenTool },
+    { id: "chat", label: "Chat", icon: MessageSquare },
+  ];
+
   return (
-    <div className="flex h-full flex-col bg-stone-50 text-stone-900">
-      {/* Minimal top bar */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-stone-200/80 bg-white/90 px-4 backdrop-blur-sm">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-stone-900 text-amber-300 shadow-sm">
-              <Feather className="h-3.5 w-3.5" />
-            </div>
-            <span className="text-sm font-semibold tracking-tight text-stone-900">jot</span>
-          </div>
-
-          <div className="h-4 w-px bg-stone-200" />
-
-          <JotSidebar
-            jots={jots}
-            activeSlug={activeSlug}
-            maxWords={maxWords}
-            onSelect={(s) => void loadJot(s)}
-            onCreateNew={() => startNewJot()}
-            onDelete={(s) => void handleDelete(s)}
-          />
-
-          <Button
+    <div className="flex h-full flex-col bg-white text-stone-900">
+      {/* Top bar: just the pane toggles and where you are */}
+      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-stone-200/70 bg-stone-50 px-2">
+        <div className="flex min-w-0 items-center gap-1">
+          <button
             type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => startNewJot()}
-            className="gap-1 text-stone-600"
+            onClick={() => toggle("leftOpen")}
+            className={cn(headerBtn, layout.leftOpen && "text-stone-800")}
+            title="Toggle sidebar (⌘\)"
+            aria-label="Toggle left sidebar"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">New</span>
-          </Button>
+            <PanelLeft className="h-4 w-4" />
+          </button>
+          <span className="truncate pl-1 text-xs text-stone-400">{breadcrumb}</span>
         </div>
 
-        <div className="flex items-center gap-2">
-          {/* Mobile pane toggle */}
-          <div className="inline-flex rounded-lg border border-stone-200 bg-stone-100 p-0.5 text-xs lg:hidden">
-            <button
-              type="button"
-              onClick={() => setMobilePane("editor")}
-              className={cn(
-                "rounded-md px-2.5 py-1 font-medium",
-                mobilePane === "editor" ? "bg-white text-stone-900 shadow-sm" : "text-stone-500"
-              )}
-            >
-              Jot
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobilePane("terminal")}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium",
-                mobilePane === "terminal" ? "bg-white text-stone-900 shadow-sm" : "text-stone-500"
-              )}
-            >
-              <TerminalIcon className="h-3 w-3" />
-              Terminal
-            </button>
-          </div>
-
-          <Button
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
             type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => setSettingsOpen(true)}
-            className="gap-1.5 text-stone-600"
-            title="Jot system settings"
+            onClick={() => toggle("terminalOpen")}
+            className={cn(headerBtn, layout.terminalOpen && "text-stone-800")}
+            title="Toggle terminal (Ctrl+`)"
+            aria-label="Toggle terminal"
           >
-            <Settings className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline font-mono text-xs">{maxWords}w max</span>
-          </Button>
+            <TerminalIcon className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className={headerBtn}
+            title={`Settings (${maxWords}-word limit)`}
+            aria-label="Settings"
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => toggle("rightOpen")}
+            className={cn(headerBtn, layout.rightOpen && "text-stone-800")}
+            title="Toggle right sidebar (⌘⇧\)"
+            aria-label="Toggle right sidebar"
+          >
+            <PanelRight className="h-4 w-4" />
+          </button>
         </div>
       </header>
 
-      {/* Main split workspace: Jot composer on left, live terminal on right */}
-      <main
-        ref={containerRef}
-        style={
-          {
-            "--split-left": `${splitPercent}%`,
-            "--split-right": `${100 - splitPercent}%`,
-          } as CSSProperties
-        }
-        className="relative flex flex-1 min-h-0 overflow-hidden"
-      >
-        <div
-          className={cn(
-            "h-full min-w-0 w-full lg:w-[var(--split-left)] lg:shrink-0",
-            mobilePane === "terminal" ? "hidden lg:block" : "block"
-          )}
-        >
-          {loading ? (
-            <div className="flex h-full items-center justify-center text-sm text-stone-400">
-              Loading workspace...
-            </div>
-          ) : (
-            <JotEditor
-              slug={activeSlug}
-              title={title}
-              body={body}
-              maxWords={maxWords}
-              isDirty={isDirty}
-              isSaving={isSaving}
-              saveError={saveError}
-              lastSavedAt={lastSavedAt}
-              onTitleChange={(next) => {
-                setTitle(next);
-                setIsDirty(true);
-              }}
-              onBodyChange={(next) => {
-                setBody(next);
-                setIsDirty(true);
-              }}
-              onSave={handleSave}
-              onAttachToTerminal={handleAttachToTerminal}
+      <div className="relative flex min-h-0 flex-1">
+        {/* Narrow-screen backdrop for overlay sidebars */}
+        {(layout.leftOpen || layout.rightOpen) && (
+          <div
+            className="absolute inset-0 z-20 bg-stone-900/20 lg:hidden"
+            onClick={() => update({ leftOpen: false, rightOpen: false })}
+          />
+        )}
+
+        {/* Left sidebar */}
+        {layout.leftOpen && (
+          <>
+            <aside
+              style={{ width: layout.leftWidth }}
+              className="z-30 h-full shrink-0 border-r border-stone-200/70 bg-stone-50 max-lg:absolute max-lg:left-0 max-lg:top-0 max-lg:shadow-2xl"
+            >
+              <LeftSidebar
+                jots={jots}
+                plans={plans}
+                specs={specs}
+                planner={planner}
+                view={view}
+                maxWords={maxWords}
+                onSelectJot={openJot}
+                onNewJot={() => {
+                  if (confirmLeave()) startNewJot();
+                }}
+                onDeleteJot={(s) => void handleDelete(s)}
+                onSelectPlan={(p) => openPlan(p)}
+                onNewPlan={() => {
+                  setNewPlanError(null);
+                  setNewPlanOpen(true);
+                }}
+                onSelectSpec={openSpec}
+                onInitPlanner={() => void handleInitPlanner()}
+                initializingPlanner={initializingPlanner}
+              />
+            </aside>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              onMouseDown={(e) => dragLeft(e, layout.leftWidth)}
+              className="-ml-0.5 hidden w-1 shrink-0 cursor-col-resize transition-colors hover:bg-amber-400 lg:block"
+            />
+          </>
+        )}
+
+        {/* Centre: document + terminal drawer */}
+        <main className="flex min-w-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1">
+            {loading ? (
+              <div className="flex h-full items-center justify-center text-sm text-stone-400">
+                Loading workspace…
+              </div>
+            ) : view.kind === "jot" ? (
+              <JotEditor
+                ref={editorRef}
+                slug={activeSlug}
+                title={title}
+                body={body}
+                maxWords={maxWords}
+                isDirty={isDirty}
+                isSaving={isSaving}
+                saveError={saveError}
+                lastSavedAt={lastSavedAt}
+                diagramVersion={diagramVersion}
+                onTitleChange={(next) => {
+                  setTitle(next);
+                  setIsDirty(true);
+                }}
+                onBodyChange={(next) => {
+                  setBody(next);
+                  setIsDirty(true);
+                }}
+                onSave={handleSave}
+                onAttachToTerminal={handleAttachToTerminal}
+                onPlan={plannerReady ? handlePlanJot : undefined}
+                onNewDiagram={() => setDiagramModal({ open: true, name: null })}
+                onEditDiagram={(name) => setDiagramModal({ open: true, name })}
+                linkedPlans={linkedPlans}
+                onOpenPlan={(name) => {
+                  const plan = plans.find((p) => p.name === name);
+                  if (plan) openPlan(plan);
+                }}
+              />
+            ) : (
+              <PlanEditor
+                key={`${view.kind}:${view.name}:${view.path}`}
+                kind={view.kind}
+                name={view.name}
+                path={view.path}
+                title={view.kind === "plan" ? (activePlan?.title ?? view.name) : (activeSpec?.title ?? view.name)}
+                plan={activePlan}
+                reloadToken={planReloadToken}
+                onSelectArtifact={(a: PlanArtifact) => activePlan && openPlan(activePlan, a.path)}
+                onSaved={() => void refreshPlans()}
+                sourceJots={
+                  activePlan
+                    ? jots
+                        .filter((j) => activePlan.sourceJots.includes(j.slug) || j.plans.includes(activePlan.name))
+                        .map((j) => ({ slug: j.slug, title: j.title || j.slug }))
+                    : []
+                }
+                onOpenJot={openJot}
+                onApply={(name) => runInTerminal(`/openspec-apply-change ${name}`)}
+                onArchive={(name) => runInTerminal(`/openspec-archive-change ${name}`)}
+              />
+            )}
+          </div>
+
+          {/* Terminal drawer: minimised to a strip, never unmounted */}
+          {layout.terminalOpen && (
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              onMouseDown={(e) => dragTerminal(e, layout.terminalHeight)}
+              className="h-1 shrink-0 cursor-row-resize bg-stone-100 transition-colors hover:bg-amber-400"
             />
           )}
-        </div>
+          <div
+            style={{ height: layout.terminalOpen ? layout.terminalHeight : TERMINAL_STRIP_HEIGHT }}
+            className="shrink-0 overflow-hidden"
+          >
+            <TerminalPane
+              ref={terminalRef}
+              projectRoot={config?.projectRoot}
+              collapsed={!layout.terminalOpen}
+              onToggleCollapsed={() => toggle("terminalOpen")}
+            />
+          </div>
+        </main>
 
-        {/* Desktop resize handle */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          onMouseDown={() => {
-            isResizingRef.current = true;
-            document.body.style.cursor = "col-resize";
-          }}
-          className="hidden lg:block w-1 shrink-0 cursor-col-resize bg-stone-200/80 transition-colors hover:bg-amber-400"
-        />
+        {/* Right sidebar */}
+        {layout.rightOpen && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              onMouseDown={(e) => dragRight(e, layout.rightWidth)}
+              className="-mr-0.5 hidden w-1 shrink-0 cursor-col-resize transition-colors hover:bg-amber-400 lg:block"
+            />
+            <aside
+              style={{ width: layout.rightWidth }}
+              className="z-30 flex h-full shrink-0 flex-col border-l border-stone-200/70 bg-stone-50 max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:shadow-2xl"
+            >
+              <div className="flex shrink-0 items-center gap-0.5 px-2 pt-2 pb-1">
+                {rightTabs.map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => update({ rightTab: id })}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                      layout.rightTab === id
+                        ? "bg-stone-200/70 text-stone-900"
+                        : "text-stone-500 hover:bg-stone-200/50 hover:text-stone-800"
+                    )}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="min-h-0 flex-1">
+                {layout.rightTab === "diagrams" && (
+                  <DiagramsPanel
+                    diagrams={diagrams}
+                    jots={jots}
+                    activeJotDiagrams={view.kind === "jot" ? liveDiagrams : []}
+                    canInsert={view.kind === "jot"}
+                    version={diagramVersion}
+                    onOpen={(name) => setDiagramModal({ open: true, name })}
+                    onInsert={(name) => editorRef.current?.insertAtCursor(`\n${diagramEmbed(name)}\n`)}
+                    onNew={() => setDiagramModal({ open: true, name: null })}
+                    onSelectJot={openJot}
+                  />
+                )}
+                {/* Chat stays mounted so a running conversation survives tab switches */}
+                <div className={cn("h-full", layout.rightTab !== "chat" && "hidden")}>
+                  <ChatPanel projectRoot={config?.projectRoot} getContext={getChatContext} view={chatView} />
+                </div>
+              </div>
+            </aside>
+          </>
+        )}
+      </div>
 
-        {/* Right pane: interactive terminal for Claude Code + /jot-attach */}
-        <div
-          className={cn(
-            "h-full min-w-0 w-full lg:w-[var(--split-right)] lg:shrink-0",
-            mobilePane === "editor" ? "hidden lg:block" : "block"
-          )}
-        >
-          <TerminalPane
-            ref={terminalRef}
-            projectRoot={config?.projectRoot}
-            activeSlug={activeSlug}
-            onAttachCurrent={() => void handleAttachToTerminal()}
-          />
-        </div>
-      </main>
+      <ExcalidrawModal
+        open={diagramModal.open}
+        editingDiagramName={diagramModal.name}
+        onOpenChange={(open) => setDiagramModal((m) => ({ ...m, open }))}
+        onSaved={({ markdownEmbed, isUpdate }) => {
+          setDiagramVersion((v) => v + 1);
+          void refreshDiagrams();
+          if (!isUpdate && view.kind === "jot") {
+            editorRef.current?.insertAtCursor(`\n${markdownEmbed}\n`);
+          }
+        }}
+      />
 
       <SettingsDialog
         open={settingsOpen}
@@ -347,6 +710,48 @@ export function App() {
         onOpenChange={setSettingsOpen}
         onConfigUpdated={setConfig}
       />
+
+      <Dialog open={newPlanOpen} onOpenChange={setNewPlanOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>New OpenSpec change</DialogTitle>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleCreatePlan();
+            }}
+          >
+            <p className="text-sm text-stone-500">
+              Creates <code className="font-mono text-xs">openspec/changes/&lt;name&gt;/</code> with a
+              proposal and task list you can edit here. To draft one from a jot, use{" "}
+              <span className="font-medium text-stone-700">Plan this →</span> instead.
+            </p>
+            <Input
+              autoFocus
+              value={newPlanName}
+              onChange={(e) => setNewPlanName(e.target.value)}
+              placeholder="add-rate-limiter"
+              className="font-mono"
+            />
+            {newPlanName && (
+              <p className="font-mono text-[11px] text-stone-400">
+                openspec/changes/{slugifyPlanName(newPlanName) || "…"}/
+              </p>
+            )}
+            {newPlanError && <p className="text-xs text-red-600">{newPlanError}</p>}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" size="sm" onClick={() => setNewPlanOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm">
+                Create change
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -50,11 +50,11 @@ export function EquationPopover({ onInsert }: EquationPopoverProps) {
           type="button"
           variant="ghost"
           size="sm"
-          className="h-8 gap-1.5 px-2.5 text-stone-600 hover:text-stone-900"
+          className="h-8 w-8 p-0 text-stone-400 hover:bg-stone-100 hover:text-stone-800"
           title="Insert LaTeX equation"
         >
           <Sigma className="h-4 w-4" />
-          <span className="hidden sm:inline">Equation</span>
+          <span className="sr-only">Equation</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-[360px] space-y-3" align="start">

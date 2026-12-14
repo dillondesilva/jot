@@ -1,4 +1,13 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -7,24 +16,16 @@ import "katex/dist/katex.min.css";
 import {
   AlertCircle,
   Check,
-  Eye,
+  ClipboardList,
+  BookOpen,
   ImagePlus,
   Loader2,
   Paperclip,
   PenLine,
   PenTool,
-  Save,
 } from "lucide-react";
-import {
-  countJotWords,
-  extractReferencedDiagrams,
-  extractReferencedImages,
-} from "@shared/wordCount";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { WordCountRing } from "@/components/WordCountRing";
+import { countJotWords } from "@shared/wordCount";
 import { EquationPopover } from "@/components/EquationPopover";
-import { ExcalidrawModal } from "@/components/ExcalidrawModal";
 import { jotApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -41,7 +42,25 @@ interface JotEditorProps {
   onBodyChange: (body: string) => void;
   onSave: () => Promise<string | null>;
   onAttachToTerminal: () => Promise<void>;
+  /** Hand the jot to OpenSpec (`/jot-plan`). Hidden when no planner is set up. */
+  onPlan?: () => Promise<void>;
+  /** Open the Excalidraw modal (owned by the workspace) for a new or existing diagram. */
+  onNewDiagram: () => void;
+  onEditDiagram: (name: string) => void;
+  /** Bumped by the parent when diagram SVGs change, to bust image caches. */
+  diagramVersion?: number;
+  /** OpenSpec changes planned from this jot, shown at the foot of the page. */
+  linkedPlans?: { name: string; title: string }[];
+  onOpenPlan?: (name: string) => void;
 }
+
+export interface JotEditorHandle {
+  insertAtCursor: (snippet: string) => void;
+  /** Currently selected text in the body, if any. */
+  getSelection: () => string;
+}
+
+const autoGrowStyle = { fieldSizing: "content" } as CSSProperties;
 
 function resolveMediaSrc(rawSrc: string | undefined, diagramVersion: number): string {
   if (!rawSrc) return "";
@@ -61,7 +80,7 @@ function resolveMediaSrc(rawSrc: string | undefined, diagramVersion: number): st
   return "";
 }
 
-export function JotEditor({
+export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function JotEditor({
   slug,
   title,
   body,
@@ -74,23 +93,25 @@ export function JotEditor({
   onBodyChange,
   onSave,
   onAttachToTerminal,
-}: JotEditorProps) {
+  onPlan,
+  onNewDiagram,
+  onEditDiagram,
+  diagramVersion = 0,
+  linkedPlans,
+  onOpenPlan,
+}, ref) {
   const [mode, setMode] = useState<"write" | "preview">("write");
-  const [diagramModalOpen, setDiagramModalOpen] = useState(false);
-  const [editingDiagramName, setEditingDiagramName] = useState<string | null>(null);
-  const [diagramVersion, setDiagramVersion] = useState(0);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [justAttached, setJustAttached] = useState(false);
+  const [justPlanned, setJustPlanned] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const wordCount = useMemo(() => countJotWords(body), [body]);
   const isOverLimit = wordCount > maxWords;
-  const diagrams = useMemo(() => extractReferencedDiagrams(body), [body]);
-  const images = useMemo(() => extractReferencedImages(body), [body]);
 
   const insertAtCursor = useCallback(
     (snippet: string) => {
@@ -163,8 +184,11 @@ export function JotEditor({
 
   const handleDrop = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
-      e.preventDefault();
       setIsDraggingFile(false);
+      // Plain-text drops (e.g. a diagram dragged from the sidebar) are inserted
+      // natively by the textarea at the drop position.
+      if (!e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
       const file = e.dataTransfer.files?.[0];
       if (file && file.type.startsWith("image/")) {
         void uploadImageFile(file);
@@ -173,14 +197,41 @@ export function JotEditor({
     [uploadImageFile]
   );
 
-  const handleOpenNewDiagram = () => {
-    setEditingDiagramName(null);
-    setDiagramModalOpen(true);
-  };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.code === "KeyE") {
+        e.preventDefault();
+        setMode((m) => (m === "write" ? "preview" : "write"));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
-  const handleEditDiagram = (name: string) => {
-    setEditingDiagramName(name);
-    setDiagramModalOpen(true);
+  const handleOpenNewDiagram = onNewDiagram;
+  const handleEditDiagram = onEditDiagram;
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      insertAtCursor(snippet: string) {
+        setMode("write");
+        insertAtCursor(snippet);
+      },
+      getSelection() {
+        const textarea = textareaRef.current;
+        if (!textarea || mode !== "write") return "";
+        return body.slice(textarea.selectionStart ?? 0, textarea.selectionEnd ?? 0);
+      },
+    }),
+    [insertAtCursor, body, mode]
+  );
+
+  const handlePlanClick = async () => {
+    if (!onPlan) return;
+    await onPlan();
+    setJustPlanned(true);
+    window.setTimeout(() => setJustPlanned(false), 1800);
   };
 
   const handleAttachClick = async () => {
@@ -191,80 +242,142 @@ export function JotEditor({
 
   const canSave = !isOverLimit && !isSaving && (title.trim().length > 0 || body.trim().length > 0);
 
+  const status = !slug
+    ? "Draft"
+    : isSaving
+      ? "Saving…"
+      : isDirty
+        ? "Edited"
+        : lastSavedAt
+          ? "Saved"
+          : "";
+
+  const iconBtn =
+    "inline-flex h-8 w-8 items-center justify-center rounded-md text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-800 disabled:pointer-events-none disabled:opacity-40";
+  const nothingToSend = isOverLimit || (!slug && !body.trim() && !title.trim());
+
   return (
-    <div className="flex h-full flex-col overflow-y-auto px-4 py-6 sm:px-8">
-      <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col">
-        {/* Tweet-like focused composer card */}
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDraggingFile(true);
-          }}
-          onDragLeave={() => setIsDraggingFile(false)}
-          onDrop={handleDrop}
-          className={cn(
-            "flex flex-col rounded-2xl border bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04),0_8px_24px_rgba(0,0,0,0.03)] transition-all",
-            isDraggingFile
-              ? "border-amber-400 ring-2 ring-amber-200/80"
-              : isOverLimit
-                ? "border-red-300 ring-1 ring-red-100"
-                : "border-stone-200/90"
+    <div
+      className="relative flex h-full flex-col bg-white"
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setIsDraggingFile(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setIsDraggingFile(false);
+      }}
+      onDrop={handleDrop}
+    >
+      {/* View header: quiet icon toolbar, like Obsidian's note header */}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 px-3">
+        <div className="flex items-center">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                void uploadImageFile(file);
+                e.target.value = "";
+              }
+            }}
+          />
+          <button
+            type="button"
+            className={iconBtn}
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploadingImage}
+            title="Insert image (or paste / drop one)"
+          >
+            {uploadingImage ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
+          </button>
+          <EquationPopover onInsert={insertAtCursor} />
+          <button type="button" className={iconBtn} onClick={handleOpenNewDiagram} title="Draw an Excalidraw diagram">
+            <PenTool className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            className={iconBtn}
+            onClick={() => setMode(mode === "write" ? "preview" : "write")}
+            title={mode === "write" ? "Reading view (⌘E)" : "Editing view (⌘E)"}
+            aria-label="Toggle reading view"
+          >
+            {mode === "write" ? <BookOpen className="h-4 w-4" /> : <PenLine className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
+            className={iconBtn}
+            onClick={handleAttachClick}
+            disabled={nothingToSend}
+            title="Attach to Claude in the terminal (/jot-attach)"
+          >
+            {justAttached ? <Check className="h-4 w-4 text-emerald-600" /> : <Paperclip className="h-4 w-4" />}
+          </button>
+          {onPlan && (
+            <button
+              type="button"
+              onClick={handlePlanClick}
+              disabled={nothingToSend}
+              title="Turn this jot into an OpenSpec change (/jot-plan)"
+              className="ml-1 inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-50 disabled:pointer-events-none disabled:opacity-40"
+            >
+              {justPlanned ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <ClipboardList className="h-3.5 w-3.5" />}
+              {justPlanned ? "Planning…" : "Plan this"}
+            </button>
           )}
-        >
-          {/* Card top bar: title + mode pill */}
-          <div className="flex items-center justify-between gap-3 border-b border-stone-100 px-5 pt-4 pb-3">
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => onTitleChange(e.target.value)}
-              placeholder="Title this jot..."
-              className="w-full bg-transparent text-lg font-semibold tracking-tight text-stone-900 placeholder:text-stone-300 focus:outline-none"
-            />
+        </div>
+      </div>
 
-            <div className="inline-flex shrink-0 rounded-lg border border-stone-200 bg-stone-50 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setMode("write")}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
-                  mode === "write"
-                    ? "bg-white text-stone-900 shadow-sm"
-                    : "text-stone-500 hover:text-stone-800"
-                )}
-              >
-                <PenLine className="h-3 w-3" />
-                Write
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode("preview")}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
-                  mode === "preview"
-                    ? "bg-white text-stone-900 shadow-sm"
-                    : "text-stone-500 hover:text-stone-800"
-                )}
-              >
-                <Eye className="h-3 w-3" />
-                Preview
-              </button>
+      {/* The page */}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-[46rem] flex-col px-8 pb-24 pt-8 sm:px-12">
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => onTitleChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === "ArrowDown") {
+                e.preventDefault();
+                setMode("write");
+                window.requestAnimationFrame(() => textareaRef.current?.focus());
+              }
+            }}
+            placeholder="Untitled"
+            className="w-full bg-transparent text-[2rem] font-bold leading-tight tracking-tight text-stone-900 placeholder:text-stone-300 focus:outline-none"
+          />
+
+          {(isOverLimit || saveError || mediaError) && (
+            <div className="mt-3 flex items-center gap-2 text-xs text-red-600">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {isOverLimit
+                  ? `${wordCount - maxWords} words over the ${maxWords}-word limit. Trim it to save.`
+                  : saveError || mediaError}
+              </span>
             </div>
-          </div>
+          )}
 
-          {/* Body area */}
-          <div className="relative min-h-[320px] flex-1 px-5 py-4">
+          <div className="mt-5 flex-1">
             {mode === "write" ? (
               <textarea
                 ref={textareaRef}
                 value={body}
                 onChange={(e) => onBodyChange(e.target.value)}
                 onPaste={handlePaste}
-                placeholder="Write a focused note — drop an image, sketch a diagram, add $equations$, and keep it under 800 words..."
-                className="min-h-[300px] w-full resize-y bg-transparent text-[15px] leading-relaxed text-stone-800 placeholder:text-stone-300 focus:outline-none"
+                placeholder="Start writing. Paste or drop images, add $equations$, sketch a diagram…"
+                style={autoGrowStyle}
+                className="min-h-[50vh] w-full resize-none bg-transparent text-[16px] leading-7 text-stone-800 placeholder:text-stone-300 focus:outline-none"
                 spellCheck
               />
             ) : body.trim() ? (
-              <article className="jot-markdown prose prose-stone prose-sm max-w-none min-h-[300px] prose-headings:tracking-tight prose-code:rounded prose-code:bg-stone-100 prose-code:px-1 prose-code:py-0.5 prose-code:font-mono prose-code:text-[13px] prose-code:before:content-none prose-code:after:content-none">
+              <article className="jot-markdown prose prose-stone max-w-none prose-h1:text-[2rem] prose-h1:font-bold prose-h1:mb-6 prose-h2:text-xl prose-h2:mt-8 prose-h3:text-lg prose-headings:tracking-tight prose-code:rounded prose-code:bg-stone-100 prose-code:px-1 prose-code:py-0.5 prose-code:font-mono prose-code:text-[14px] prose-code:before:content-none prose-code:after:content-none">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm, remarkMath]}
                   rehypePlugins={[rehypeKatex]}
@@ -274,26 +387,19 @@ export function JotEditor({
                       const diagramMatch = src?.match(/\/api\/files\/diagrams\/([^?]+)\.svg/);
                       const diagramName = diagramMatch ? decodeURIComponent(diagramMatch[1]) : null;
                       return (
-                        <figure className="my-3 not-prose">
-                          <img
-                            src={src}
-                            alt={alt ?? ""}
-                            className="max-w-full rounded-xl border border-stone-200 bg-white p-2 shadow-sm"
-                          />
+                        <span className="group relative my-4 block not-prose">
+                          <img src={src} alt={alt ?? ""} className="max-w-full rounded-lg" />
                           {diagramName && (
-                            <figcaption className="mt-1.5 flex items-center justify-between text-xs text-stone-400">
-                              <span className="font-mono">jots/diagrams/{diagramName}.excalidraw</span>
-                              <button
-                                type="button"
-                                onClick={() => handleEditDiagram(diagramName)}
-                                className="inline-flex items-center gap-1 font-medium text-stone-600 hover:text-stone-900"
-                              >
-                                <PenTool className="h-3 w-3" />
-                                Edit in Excalidraw
-                              </button>
-                            </figcaption>
+                            <button
+                              type="button"
+                              onClick={() => handleEditDiagram(diagramName)}
+                              className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md bg-white/90 px-2 py-1 text-xs font-medium text-stone-600 opacity-0 shadow-sm ring-1 ring-stone-200 transition-opacity hover:text-stone-900 group-hover:opacity-100"
+                            >
+                              <PenTool className="h-3 w-3" />
+                              Edit
+                            </button>
                           )}
-                        </figure>
+                        </span>
                       );
                     },
                   }}
@@ -302,166 +408,61 @@ export function JotEditor({
                 </ReactMarkdown>
               </article>
             ) : (
-              <div className="flex min-h-[300px] items-center justify-center text-sm text-stone-400">
-                Nothing to preview yet. Switch to Write to start jotting.
-              </div>
-            )}
-
-            {isDraggingFile && (
-              <div className="pointer-events-none absolute inset-2 flex items-center justify-center rounded-xl border-2 border-dashed border-amber-400 bg-amber-50/85 text-sm font-medium text-amber-900">
-                Drop image to upload into jots/assets/
-              </div>
+              <button
+                type="button"
+                onClick={() => setMode("write")}
+                className="text-[16px] text-stone-300 hover:text-stone-500"
+              >
+                Nothing here yet. Click to start writing.
+              </button>
             )}
           </div>
 
-          {/* Over-limit or error banner */}
-          {(isOverLimit || saveError || mediaError) && (
-            <div className="mx-5 mb-3 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-700">
-              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                {isOverLimit
-                  ? `Over the ${maxWords}-word limit by ${wordCount - maxWords} words. Trim it down to keep this jot crisp.`
-                  : saveError || mediaError}
-              </span>
+          {linkedPlans && linkedPlans.length > 0 && (
+            <div className="mt-12 border-t border-stone-100 pt-4">
+              <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-stone-400">Plans</div>
+              <div className="flex flex-wrap gap-1.5">
+                {linkedPlans.map((p) => (
+                  <button
+                    key={p.name}
+                    type="button"
+                    onClick={() => onOpenPlan?.(p.name)}
+                    className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-amber-800 transition-colors hover:bg-amber-50"
+                  >
+                    <ClipboardList className="h-3.5 w-3.5" />
+                    {p.title}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
-
-          {/* Tweet-style bottom composer toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 px-4 py-3">
-            <div className="flex items-center gap-0.5">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    void uploadImageFile(file);
-                    e.target.value = "";
-                  }
-                }}
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-8 gap-1.5 px-2.5 text-stone-600 hover:text-stone-900"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={uploadingImage}
-                title="Insert image (or paste / drag-and-drop)"
-              >
-                {uploadingImage ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <ImagePlus className="h-4 w-4" />
-                )}
-                <span className="hidden sm:inline">Image</span>
-              </Button>
-
-              <EquationPopover onInsert={insertAtCursor} />
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-8 gap-1.5 px-2.5 text-stone-600 hover:text-stone-900"
-                onClick={handleOpenNewDiagram}
-                title="Draw an Excalidraw diagram"
-              >
-                <PenTool className="h-4 w-4" />
-                <span className="hidden sm:inline">Diagram</span>
-              </Button>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <WordCountRing wordCount={wordCount} maxWords={maxWords} />
-
-              <div className="h-4 w-px bg-stone-200" />
-
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleAttachClick}
-                disabled={isOverLimit || (!slug && !body.trim() && !title.trim())}
-                title="Send /jot-attach to the side terminal"
-                className="gap-1.5 text-xs"
-              >
-                {justAttached ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                ) : (
-                  <Paperclip className="h-3.5 w-3.5 text-stone-500" />
-                )}
-                <span className="hidden sm:inline">
-                  {justAttached ? "Sent" : "Attach"}
-                </span>
-              </Button>
-
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => void onSave()}
-                disabled={!canSave}
-                className="rounded-full px-4 gap-1.5"
-              >
-                {isSaving ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Save className="h-3.5 w-3.5" />
-                )}
-                {slug ? (isDirty ? "Save" : "Saved") : "Jot it"}
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        {/* Metadata & linked Excalidraw/image chips below composer */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-stone-400">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {slug ? (
-              <span className="font-mono text-[11px] text-stone-500">jots/{slug}.md</span>
-            ) : (
-              <span>Unsaved draft · ⌘S to save</span>
-            )}
-            {lastSavedAt && !isDirty && (
-              <span className="text-stone-400">· saved</span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {diagrams.map((diag) => (
-              <button
-                key={diag}
-                type="button"
-                onClick={() => handleEditDiagram(diag)}
-                className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-white px-2.5 py-0.5 font-mono text-[11px] text-stone-600 transition-colors hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900"
-                title={`Edit ${diag}.excalidraw`}
-              >
-                <PenTool className="h-2.5 w-2.5 text-amber-600" />
-                {diag}.excalidraw
-              </button>
-            ))}
-            {images.length > 0 && (
-              <Badge variant="outline" className="font-mono text-[11px] font-normal">
-                {images.length} image{images.length > 1 ? "s" : ""}
-              </Badge>
-            )}
-          </div>
         </div>
       </div>
 
-      <ExcalidrawModal
-        open={diagramModalOpen}
-        editingDiagramName={editingDiagramName}
-        onOpenChange={setDiagramModalOpen}
-        onSaved={({ markdownEmbed, isUpdate }) => {
-          setDiagramVersion((v) => v + 1);
-          if (!isUpdate) {
-            insertAtCursor(`\n${markdownEmbed}\n`);
-          }
-        }}
-      />
+      {/* Status bar, bottom-right like Obsidian */}
+      <div className="pointer-events-none absolute bottom-2 right-3 flex items-center gap-2 rounded-md bg-white/90 px-2 py-1 text-[11px] text-stone-400">
+        <span className={cn("tabular-nums", isOverLimit && "font-medium text-red-600")}>
+          {wordCount} / {maxWords} words
+        </span>
+        {status && <span>· {status}</span>}
+        {!slug && (
+          <button
+            type="button"
+            onClick={() => void onSave()}
+            disabled={!canSave}
+            className="pointer-events-auto rounded px-1.5 py-0.5 font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-40"
+            title="Create jots/<title>.md (⌘S)"
+          >
+            Create ⌘S
+          </button>
+        )}
+      </div>
+
+      {isDraggingFile && (
+        <div className="pointer-events-none absolute inset-3 flex items-center justify-center rounded-xl border-2 border-dashed border-amber-400 bg-amber-50/85 text-sm font-medium text-amber-900">
+          Drop image to upload into jots/assets/
+        </div>
+      )}
     </div>
   );
-}
+});

@@ -1,6 +1,51 @@
 # jot
 
-A combined CLI and minimal web studio for writing short, tweet-sized technical markdown notes (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams** — paired with a side-by-side live terminal and the `/jot-attach` Claude Code skill.
+A combined CLI and minimal web studio for writing short, tweet-sized technical markdown notes (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with a minimisable live terminal, a Claude chat panel, and the `/jot-attach` and `/jot-plan` Claude Code skills.
+
+![jot studio: jots and plans on the left, the jot in the centre, diagrams on the right](docs/screenshots/01-three-pane.png)
+
+## The studio
+
+The web studio is laid out like an Obsidian vault:
+
+| Pane | What's there |
+|------|--------------|
+| **Left sidebar** | Search, **Jots** (word count, diagrams, linked plans), **Plans** (OpenSpec changes with task progress), **Specs** |
+| **Centre** | The open jot or OpenSpec change as a full page (edit or reading view). Changes show proposal, design, tasks and spec deltas, all **editable** |
+| **Right sidebar** | **Diagrams** (thumbnails of `jots/diagrams/`; drag one into the jot or click + to insert) and **Chat** |
+| **Terminal drawer** | A real PTY at the bottom. Minimise it to a one-line strip; it keeps running |
+
+Keyboard shortcuts (`Mod` is ⌘ on macOS, Ctrl elsewhere):
+
+| Shortcut | Action |
+|----------|--------|
+| ``Ctrl+` `` | Toggle the terminal drawer |
+| `Mod+\` | Toggle the left sidebar |
+| `Mod+Shift+\` | Toggle the right sidebar |
+| `Mod+Shift+L` | Open chat |
+| `Mod+E` | Switch between editing and reading view |
+| `Mod+S` | Create a new jot (existing jots and plan files autosave) |
+
+Panel sizes and open/closed state are remembered per browser. Files changed on disk (by Claude, OpenSpec or your editor) refresh live.
+
+### Jot → plan
+
+Click **Plan this →** on a jot. jot runs `/jot-plan <slug>` in the terminal, and Claude follows OpenSpec's propose workflow with the jot and its diagrams as context. The new change records `> Source jot: jots/<slug>.md`, the jot's frontmatter gains `plans: [<change>]`, and each links to the other: the jot lists its plans at the foot of the page, and the plan shows *From <jot>* above its files. You can also create an empty change with the **+** next to *Plans*.
+
+In a plan, tick tasks straight from the checklist view, edit any artifact as markdown, **Validate** with `openspec validate`, and **Apply** / **Archive** via the OpenSpec skills in the terminal.
+
+![An OpenSpec change open in the centre pane](docs/screenshots/04-plan-tasks.png)
+
+### Chat
+
+The **Chat** tab is Claude Code running in your project through the Claude Agent SDK, so it sees the same skills, `CLAUDE.md` and OpenSpec setup. The open jot or plan, your selection and its diagrams are attached as context chips, with quick actions such as *Tighten this jot*, *Poke holes*, *Plan this jot* and *What's next?*.
+
+- **Ask** mode (default) shows every edit or command as an approval card with a diff.
+- **Auto-edit** mode applies file edits without asking (commands still ask).
+
+Chat uses your existing Claude Code sign-in and is billed like any Claude Code session.
+
+![Chat asking to approve an edit](docs/screenshots/06-chat-approval.png)
 
 ## Features
 
@@ -10,6 +55,8 @@ A combined CLI and minimal web studio for writing short, tweet-sized technical m
   - `jots/assets/` — Pasted, dropped, or uploaded images
   - `jots/config.json` — Project settings (default `maxWords: 800`, `port: 4721`)
   - `.claude/skills/jot-attach/SKILL.md` — Claude Code skill for attaching jots as context
+  - `.claude/skills/jot-plan/SKILL.md` — Claude Code skill for turning a jot into an OpenSpec change
+  - `openspec/` — set up with `openspec init` when you accept the prompt (or pass `--openspec`; skip with `--no-openspec`)
 - **`jot new [title]`** — Launches the focused, tweet-style markdown composer with:
   - Live radial word counter ring enforcing the configurable max word limit (default **800 words**)
   - Inline/block **LaTeX equations** (KaTeX) with live preview
@@ -22,11 +69,13 @@ A combined CLI and minimal web studio for writing short, tweet-sized technical m
 
 ### Prerequisites
 
-- **Node.js 20+** and **npm**
+- **Node.js 20+** and **npm** (**22.20+** for the bundled OpenSpec CLI)
 - **Native build tools** (only needed if `node-pty` compiles from source on your platform):
   - **macOS:** Xcode Command Line Tools (`xcode-select --install`)
   - **Linux (Debian/Ubuntu):** `sudo apt install build-essential python3`
-- **Claude Code CLI (`claude`)** *(optional)* — for running Claude Code in the side-by-side terminal with `/jot-attach`
+- **Claude Code CLI (`claude`)** *(optional)* — for running Claude Code in the terminal with `/jot-attach` and `/jot-plan`, and signed in for the chat panel
+
+[OpenSpec](https://github.com/Fission-AI/OpenSpec) (`@fission-ai/openspec`) is installed alongside jot as a dependency. jot uses an `openspec` already on your `PATH` if there is one, otherwise the bundled copy, and adds it to the terminal's `PATH`.
 
 ### Install globally from source
 
@@ -64,8 +113,9 @@ Run `jot` from inside any project directory:
 ```bash
 cd /path/to/your-project
 
-# 1. Initialize jots/ and the /jot-attach Claude Code skill
+# 1. Initialize jots/, the Claude Code skills and (optionally) OpenSpec
 jot init
+jot init --openspec      # set up OpenSpec without asking
 
 # 2. Launch the minimal jot editor + side-by-side terminal for a new jot
 jot new
@@ -79,9 +129,10 @@ jot list
 jot config
 jot config maxWords 500
 jot config maxWords 800 --system
+jot config planner none  # hide plans (or: openspec)
 ```
 
-Inside the side-by-side terminal, start `claude` and run `/jot-attach <slug>` (or `/jot-attach latest`) — or click the **Attach** button in the composer — to load your jot, Excalidraw diagrams, and images as context.
+Click **Attach** to run `/jot-attach <slug>` in the terminal, or **Plan this →** to run `/jot-plan <slug>`. If the terminal is at a shell prompt, jot starts `claude` with the command; if Claude is already running, it types the command into it.
 
 ## Development
 
