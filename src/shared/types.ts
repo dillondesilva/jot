@@ -1,12 +1,8 @@
-export const DEFAULT_MAX_WORDS = 800;
 export const DEFAULT_PORT = 4721;
-export const MIN_MAX_WORDS = 50;
-export const MAX_MAX_WORDS = 5000;
 
 export type PlannerKind = "openspec" | "none";
 
 export interface JotConfig {
-  maxWords: number;
   port: number;
   /** Planning tool shown alongside jots. Defaults to OpenSpec. */
   planner: PlannerKind;
@@ -32,6 +28,8 @@ export interface JotSummary {
   images: string[];
   /** OpenSpec change names linked from this jot (frontmatter `plans:` + mentions in plans). */
   plans: string[];
+  /** Targets of `[[wiki-links]]` in the body, as written (resolve with resolveJotLink). */
+  links: string[];
 }
 
 export interface JotDocument extends JotSummary {
@@ -79,8 +77,22 @@ export interface PlanArtifact {
   kind: PlanArtifactKind;
 }
 
+/**
+ * Where a plan is in its life, derived from its files:
+ * proposed (no tasks ticked) → in-progress → done (all tasks ticked) → archived.
+ */
+export type PlanStatus = "proposed" | "in-progress" | "done" | "archived";
+
 export interface PlanSummary {
+  /** Unique key: the folder under openspec/changes (`add-x` or `archive/2026-01-31-add-x`). */
+  id: string;
+  /** The change name (`add-x`), also for archived changes. */
   name: string;
+  status: PlanStatus;
+  /** YYYY-MM-DD the change was proposed: `.openspec.yaml` `created:`, else the folder's creation time. */
+  createdAt: string;
+  /** YYYY-MM-DD the change was archived (from the archive folder name). */
+  archivedAt: string | null;
   title: string;
   excerpt: string;
   tasksDone: number;

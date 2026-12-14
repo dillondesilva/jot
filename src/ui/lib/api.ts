@@ -32,10 +32,13 @@ export const jotApi = {
     return requestJson<JotConfigResponse>("/api/config");
   },
 
-  updateConfig(maxWords: number, scope: "project" | "system" | "both" = "both"): Promise<JotConfigResponse> {
+  updateConfig(
+    patch: { planner?: "openspec" | "none" },
+    scope: "project" | "system" | "both" = "project"
+  ): Promise<JotConfigResponse> {
     return requestJson<JotConfigResponse>("/api/config", {
       method: "PATCH",
-      body: JSON.stringify({ maxWords, scope }),
+      body: JSON.stringify({ ...patch, scope }),
     });
   },
 

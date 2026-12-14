@@ -47,3 +47,19 @@
   scrollbar-width: thin;
   scrollbar-color: #d6d3d1 transparent;
 }
+
+/* [[wiki-links]] between jots */
+.jot-markdown a.jot-wikilink {
+  color: #92400e;
+  text-decoration: none;
+  border-bottom: 1px solid rgb(217 119 6 / 0.35);
+  cursor: pointer;
+}
+.jot-markdown a.jot-wikilink:hover {
+  border-bottom-color: rgb(217 119 6 / 0.9);
+}
+.jot-markdown .jot-wikilink-missing {
+  color: #a8a29e;
+  border-bottom: 1px dashed #d6d3d1;
+  cursor: help;
+}

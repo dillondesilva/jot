@@ -8,6 +8,8 @@ import {
   ClipboardList,
   BookOpen,
   Loader2,
+  Lock,
+  LockOpen,
   PenLine,
   Play,
   ShieldCheck,
@@ -15,6 +17,7 @@ import {
 import type { PlanArtifact, PlanSummary, ValidationResult } from "@shared/types";
 import { jotApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { PlanStatusPill } from "@/components/LeftSidebar";
 
 interface PlanEditorProps {
   /** A change (plan) or a main spec. */
@@ -78,6 +81,12 @@ export function PlanEditor({
   const [mode, setMode] = useState<"write" | "preview">("preview");
   const [validation, setValidation] = useState<ValidationResult | null>(null);
   const [validating, setValidating] = useState(false);
+  // Plans are records: read-only until deliberately unlocked, and archived ones never unlock
+  const [unlocked, setUnlocked] = useState(false);
+  const archived = plan?.status === "archived";
+  const editable = unlocked && !archived;
+  const editableRef = useRef(editable);
+  editableRef.current = editable;
 
   const isTasks = path.endsWith("/tasks.md");
   const dirty = content !== savedContent;
@@ -106,14 +115,11 @@ export function PlanEditor({
         const file = await jotApi.readOpenSpecFile(path);
         setContent(file.content);
         setSavedContent(file.content);
-        if (!opts.keepMode) {
-          setMode(file.content.trim() ? "preview" : "write");
-        }
+        if (!opts.keepMode) setMode("preview");
       } catch (err) {
         setError(err instanceof Error ? err.message : "Could not load file.");
         setContent("");
         setSavedContent("");
-        setMode("write");
       } finally {
         setLoading(false);
       }
@@ -135,6 +141,7 @@ export function PlanEditor({
 
   const save = useCallback(
     async (next?: string) => {
+      if (!editableRef.current) return;
       const toSave = next ?? content;
       setSaving(true);
       setError(null);
@@ -155,10 +162,10 @@ export function PlanEditor({
 
   // Autosave shortly after typing stops
   useEffect(() => {
-    if (loading || saving || content === savedContent) return;
+    if (!editable || loading || saving || content === savedContent) return;
     const timer = window.setTimeout(() => void save(), 700);
     return () => window.clearTimeout(timer);
-  }, [content, savedContent, loading, saving, save]);
+  }, [content, savedContent, loading, saving, save, editable]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -166,7 +173,7 @@ export function PlanEditor({
       if (mod && e.key.toLowerCase() === "s") {
         e.preventDefault();
         void save();
-      } else if (mod && !e.shiftKey && !e.altKey && e.code === "KeyE") {
+      } else if (mod && !e.shiftKey && !e.altKey && e.code === "KeyE" && editableRef.current) {
         e.preventDefault();
         setMode((m) => (m === "write" ? "preview" : "write"));
       }
@@ -196,7 +203,13 @@ export function PlanEditor({
     "inline-flex h-8 w-8 items-center justify-center rounded-md text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-800 disabled:pointer-events-none disabled:opacity-40";
   const textBtn =
     "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900 disabled:pointer-events-none disabled:opacity-40";
-  const status = saving ? "Saving…" : dirty ? "Edited" : "Saved";
+  const status = archived ? "Archived · read-only" : !editable ? "Read-only" : saving ? "Saving…" : dirty ? "Edited" : "Saved";
+
+  const lock = () => {
+    if (dirty) void save();
+    setUnlocked(false);
+    setMode("preview");
+  };
 
   return (
     <div className="relative flex h-full flex-col bg-white">
@@ -207,7 +220,8 @@ export function PlanEditor({
           <span className="truncate" title={kind === "plan" ? `OpenSpec change ${name}` : `OpenSpec spec ${name}`}>
             {title}
           </span>
-          {kind === "plan" && total > 0 && (
+          {plan && <PlanStatusPill status={plan.status} className="ml-1" />}
+          {kind === "plan" && !archived && total > 0 && (
             <span className="flex items-center gap-1.5">
               <span className="h-1 w-12 overflow-hidden rounded-full bg-stone-200">
                 <span
@@ -222,7 +236,7 @@ export function PlanEditor({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          {kind === "plan" && (
+          {kind === "plan" && !archived && (
             <>
               <button type="button" className={textBtn} onClick={handleValidate} disabled={validating} title="openspec validate">
                 {validating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
@@ -252,15 +266,40 @@ export function PlanEditor({
               )}
             </>
           )}
-          <button
-            type="button"
-            className={iconBtn}
-            onClick={() => setMode(mode === "write" ? "preview" : "write")}
-            title={mode === "write" ? "Reading view (⌘E)" : "Editing view (⌘E)"}
-            aria-label="Toggle reading view"
-          >
-            {mode === "write" ? <BookOpen className="h-4 w-4" /> : <PenLine className="h-4 w-4" />}
-          </button>
+          {editable && (
+            <button
+              type="button"
+              className={iconBtn}
+              onClick={() => setMode(mode === "write" ? "preview" : "write")}
+              title={mode === "write" ? "Reading view (⌘E)" : "Editing view (⌘E)"}
+              aria-label="Toggle reading view"
+            >
+              {mode === "write" ? <BookOpen className="h-4 w-4" /> : <PenLine className="h-4 w-4" />}
+            </button>
+          )}
+          {archived ? (
+            <span className={cn(iconBtn, "cursor-default hover:bg-transparent hover:text-stone-400")} title="Archived plans are read-only">
+              <Lock className="h-4 w-4" />
+            </span>
+          ) : editable ? (
+            <button type="button" className={textBtn} onClick={lock} title="Lock the plan again">
+              <Lock className="h-3.5 w-3.5" />
+              Done
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={iconBtn}
+              onClick={() => {
+                setUnlocked(true);
+                setMode("write");
+              }}
+              title={kind === "plan" ? "Unlock to edit this plan" : "Unlock to edit this spec"}
+              aria-label="Unlock to edit"
+            >
+              <LockOpen className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -279,6 +318,24 @@ export function PlanEditor({
                   {j.title}
                 </button>
               ))}
+            </div>
+          )}
+
+          {archived && (
+            <div className="mb-5 flex items-center gap-2 rounded-lg bg-stone-50 px-3 py-2 text-xs text-stone-500">
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              Shipped and archived{plan?.archivedAt ? ` on ${plan.archivedAt}` : ""}. This is the record of what was built,
+              so it stays as it is.
+            </div>
+          )}
+          {editable && (
+            <div className="mb-5 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              <LockOpen className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                {kind === "plan"
+                  ? "Plans are records of what was decided. Fix typos or ticks here; for a change of direction, write a new jot and plan it."
+                  : "Specs are updated when changes are archived. Edit by hand only to fix mistakes."}
+              </span>
             </div>
           )}
 
@@ -330,7 +387,7 @@ export function PlanEditor({
 
           {loading ? (
             <div className="py-20 text-center text-sm text-stone-400">Loading…</div>
-          ) : mode === "write" ? (
+          ) : editable && mode === "write" ? (
             <textarea
               value={content}
               onChange={(e) => setContent(e.target.value)}
@@ -367,12 +424,16 @@ export function PlanEditor({
                         <input
                           type="checkbox"
                           checked={checked}
+                          disabled={!editable}
                           onChange={() => {
                             const next = toggleTaskLine(content, line);
                             setContent(next);
                             void save(next);
                           }}
-                          className="mt-1 h-3.5 w-3.5 shrink-0 cursor-pointer accent-amber-600"
+                          className={cn(
+                            "mt-1 h-3.5 w-3.5 shrink-0 accent-amber-600",
+                            editable ? "cursor-pointer" : "cursor-default"
+                          )}
                         />
                         <span className={cn(checked && "text-stone-400 line-through")}>{rest2}</span>
                       </li>
@@ -384,13 +445,7 @@ export function PlanEditor({
               </ReactMarkdown>
             </article>
           ) : (
-            <button
-              type="button"
-              onClick={() => setMode("write")}
-              className="text-[16px] text-stone-300 hover:text-stone-500"
-            >
-              Empty file. Click to start writing.
-            </button>
+            <p className="text-[16px] text-stone-300">Empty file.</p>
           )}
         </div>
       </div>

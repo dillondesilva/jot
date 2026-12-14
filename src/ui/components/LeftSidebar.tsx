@@ -10,7 +10,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import type { JotSummary, PlannerStatus, PlanSummary, SpecSummary } from "@shared/types";
+import type { JotSummary, PlannerStatus, PlanStatus, PlanSummary, SpecSummary } from "@shared/types";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
@@ -25,7 +25,6 @@ interface LeftSidebarProps {
   specs: SpecSummary[];
   planner: PlannerStatus | null;
   view: WorkspaceView;
-  maxWords: number;
   onSelectJot: (slug: string) => void;
   onNewJot: () => void;
   onDeleteJot: (slug: string) => void;
@@ -76,6 +75,39 @@ function Section({
   );
 }
 
+const STATUS_STYLE: Record<PlanStatus, { label: string; dot: string; text: string }> = {
+  proposed: { label: "Proposed", dot: "bg-sky-400", text: "text-sky-700" },
+  "in-progress": { label: "In progress", dot: "bg-amber-500", text: "text-amber-700" },
+  done: { label: "Done", dot: "bg-emerald-500", text: "text-emerald-700" },
+  archived: { label: "Shipped", dot: "bg-stone-400", text: "text-stone-500" },
+};
+
+export function PlanStatusPill({ status, className }: { status: PlanStatus; className?: string }) {
+  const style = STATUS_STYLE[status];
+  return (
+    <span className={cn("inline-flex items-center gap-1 text-[10px] font-medium", style.text, className)}>
+      <span className={cn("h-1.5 w-1.5 rounded-full", style.dot)} />
+      {style.label}
+    </span>
+  );
+}
+
+/** Where a jot's plans are, as one line: the furthest-behind active plan wins, so work in flight shows first. */
+export function summarizeJotPlans(plans: PlanSummary[]): { status: PlanStatus; label: string } | null {
+  if (plans.length === 0) return null;
+  const order: PlanStatus[] = ["in-progress", "proposed", "done", "archived"];
+  const status = order.find((st) => plans.some((p) => p.status === st)) ?? "proposed";
+  const lead = plans.find((p) => p.status === status)!;
+  let label = STATUS_STYLE[status].label;
+  if (status === "in-progress" && lead.tasksTotal > 0) label += ` ${lead.tasksDone}/${lead.tasksTotal}`;
+  if (plans.length > 1) label += ` · ${plans.length} plans`;
+  return { status, label };
+}
+
+export function plansForJot(jot: JotSummary, plans: PlanSummary[]): PlanSummary[] {
+  return plans.filter((p) => p.sourceJots.includes(jot.slug) || jot.plans.includes(p.name));
+}
+
 function TaskProgress({ done, total }: { done: number; total: number }) {
   if (total === 0) return null;
   const pct = Math.round((done / total) * 100);
@@ -101,7 +133,6 @@ export function LeftSidebar({
   specs,
   planner,
   view,
-  maxWords,
   onSelectJot,
   onNewJot,
   onDeleteJot,
@@ -136,6 +167,44 @@ export function LeftSidebar({
   );
 
   const showPlanner = planner?.planner !== "none";
+  const [showArchived, setShowArchived] = useState(false);
+  const activePlans = filteredPlans.filter((p) => p.status !== "archived");
+  const archivedPlans = filteredPlans.filter((p) => p.status === "archived");
+  const sourceTitle = (plan: PlanSummary) =>
+    plan.sourceJots.map((slug) => jots.find((j) => j.slug === slug)?.title ?? slug).join(", ");
+
+  const renderPlan = (plan: PlanSummary) => {
+    const active = view.kind === "plan" && view.name === plan.id;
+    const from = sourceTitle(plan);
+    return (
+      <div
+        key={plan.id}
+        onClick={() => onSelectPlan(plan)}
+        className={cn(
+          "flex cursor-pointer flex-col rounded-md px-2 py-1.5 transition-colors",
+          active ? "bg-stone-200/70" : "hover:bg-stone-200/40"
+        )}
+        title={from ? `From: ${from}` : plan.name}
+      >
+        <span
+          className={cn(
+            "truncate text-[13px]",
+            active ? "font-medium text-stone-900" : plan.status === "archived" ? "text-stone-500" : "text-stone-700"
+          )}
+        >
+          {plan.title}
+        </span>
+        <span className="mt-0.5 flex items-center justify-between gap-2">
+          <PlanStatusPill status={plan.status} />
+          {plan.status === "archived" ? (
+            <span className="font-mono text-[10px] text-stone-400">{plan.archivedAt}</span>
+          ) : (
+            <TaskProgress done={plan.tasksDone} total={plan.tasksTotal} />
+          )}
+        </span>
+      </div>
+    );
+  };
 
   return (
     <nav className="flex h-full flex-col bg-stone-100/70" aria-label="Workspace">
@@ -172,7 +241,7 @@ export function LeftSidebar({
           )}
           {filteredJots.map((jot) => {
             const active = view.kind === "jot" && view.slug === jot.slug;
-            const over = jot.wordCount > maxWords;
+            const tracking = summarizeJotPlans(plansForJot(jot, plans));
             return (
               <div
                 key={jot.slug}
@@ -191,11 +260,15 @@ export function LeftSidebar({
                   {jot.title}
                 </span>
                 <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-stone-400">
-                  <span className={cn(over && "text-red-500")}>{jot.wordCount}w</span>
+                  <span>{jot.wordCount}w</span>
                   {jot.diagrams.length > 0 && <span>· {jot.diagrams.length}◇</span>}
-                  {jot.plans.length > 0 && (
-                    <span className="text-amber-600" title={`Linked plans: ${jot.plans.join(", ")}`}>
-                      · {jot.plans.length} plan{jot.plans.length > 1 ? "s" : ""}
+                  {tracking && (
+                    <span
+                      className={cn("flex items-center gap-1 font-sans", STATUS_STYLE[tracking.status].text)}
+                      title="Where this jot's plans are"
+                    >
+                      ·<span className={cn("h-1.5 w-1.5 rounded-full", STATUS_STYLE[tracking.status].dot)} />
+                      {tracking.label}
                     </span>
                   )}
                 </span>
@@ -219,7 +292,7 @@ export function LeftSidebar({
           <Section
             title="Plans"
             icon={<ClipboardList className="h-3 w-3" />}
-            count={plans.length}
+            count={plans.filter((p) => p.status !== "archived").length}
             action={
               planner?.initialized ? (
                 <button
@@ -255,37 +328,24 @@ export function LeftSidebar({
               </div>
             ) : (
               <>
-                {filteredPlans.length === 0 && (
+                {activePlans.length === 0 && (
                   <p className="px-2 py-1.5 text-xs text-stone-400">
                     {q ? "No matching plans." : "No active changes. Use “Plan this” on a jot."}
                   </p>
                 )}
-                {filteredPlans.map((plan) => {
-                  const active = view.kind === "plan" && view.name === plan.name;
-                  return (
-                    <div
-                      key={plan.name}
-                      onClick={() => onSelectPlan(plan)}
-                      className={cn(
-                        "flex cursor-pointer flex-col rounded-md px-2 py-1.5 transition-colors",
-                        active ? "bg-stone-200/70" : "hover:bg-stone-200/40"
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          "truncate text-[13px]",
-                          active ? "font-medium text-stone-900" : "text-stone-700"
-                        )}
-                      >
-                        {plan.title}
-                      </span>
-                      <span className="mt-0.5 flex items-center justify-between gap-2">
-                        <span className="truncate font-mono text-[10px] text-stone-400">{plan.name}</span>
-                        <TaskProgress done={plan.tasksDone} total={plan.tasksTotal} />
-                      </span>
-                    </div>
-                  );
-                })}
+                {activePlans.map(renderPlan)}
+                {archivedPlans.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowArchived((v) => !v)}
+                    className="mt-1 flex w-full items-center gap-1 rounded px-2 py-1 text-[11px] text-stone-500 hover:text-stone-800"
+                  >
+                    {showArchived ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                    Archived
+                    <span className="font-mono text-[10px] text-stone-400">{archivedPlans.length}</span>
+                  </button>
+                )}
+                {showArchived && archivedPlans.map(renderPlan)}
               </>
             )}
           </Section>

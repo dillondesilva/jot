@@ -41,9 +41,11 @@ The user invoked \`/jot-attach\` with argument: \`$ARGUMENTS\`
      - Interpret its \`elements\` array into a concise structural mental model: extract non-deleted shapes, text labels (\`type: "text"\` and bound container text), groups, and directional arrows (\`startBinding\` -> \`endBinding\`) so you accurately understand the diagram's architecture and flow.
    - **Images**: Check for any references to \`./assets/<filename>\`.
      - Read each referenced image file using the Read tool so visual context is loaded directly.
+   - **Linked jots**: \`[[slug]]\` and \`[[slug|label]]\` are links to other jots (\`jots/<slug>.md\`; if no file has that slug, match a jot whose title equals the target). Read each linked jot as supporting context, one level deep: don't follow links inside linked jots. Links only ever point at jots, never at plans.
+   - **Plans**: if the frontmatter lists \`plans: [...]\`, those are OpenSpec changes made from this jot (\`openspec/changes/<name>/\`, or \`openspec/changes/archive/<date>-<name>/\` once shipped). Mention them, but only read them if the user asks.
 
 4. **Confirm context loaded**:
-   - Briefly summarize the attached jot(s) in 2–4 concise bullets (title, key takeaway, and any attached diagrams/images understood).
+   - Briefly summarize the attached jot(s) in 2–4 concise bullets (title, key takeaway, linked jots, and any attached diagrams/images understood).
    - Treat the attached jot(s) as authoritative context for the user's current or next instructions.
 `;
 
@@ -62,8 +64,10 @@ The user wants to turn a short-form jot into an OpenSpec change. Argument: \`$AR
 1. **Load the jot** exactly as \`/jot-attach\` does:
    - Resolve \`$ARGUMENTS\` to \`jots/<slug>.md\` (\`latest\` = most recently modified jot).
    - Read it in full, plus any referenced \`jots/diagrams/<name>.excalidraw\` (interpret shapes, labels and arrows) and \`jots/assets/*\` images.
+   - Read the jots it links to with \`[[slug]]\` (one level deep) as supporting context. The plan is for the main jot only.
 
 2. **Check OpenSpec is set up**: run \`openspec list --json\`.
+   - Plans are records: never edit an existing change, archived or not. If the jot already lists \`plans:\`, this is a new plan for how the idea stands now, so create a new change with its own name.
    - If there is no OpenSpec root, stop and tell the user to click **Set up OpenSpec** in jot's Plans sidebar (or run \`openspec init\`). Do not create \`openspec/\` yourself.
 
 3. **Propose the change** by following the \`openspec-propose\` skill (\`/openspec-propose\`) with the jot as the description:
@@ -71,14 +75,30 @@ The user wants to turn a short-form jot into an OpenSpec change. Argument: \`$AR
    - Treat the jot (and its diagrams) as the source of truth for intent; carry its decisions, constraints and equations into the proposal, specs and design.
    - Directly under the proposal's \`#\` heading, add this line (with the real slug): \`> Source jot: jots/<slug>.md\`. jot uses this to show the link between the jot and the plan.
 
-4. **Link the jot back to the plan**: add the change name to the jot's YAML frontmatter as \`plans: [<change-name>]\` (append to the list if one exists). Change nothing else in the jot.
+4. **Link the jot back to the plan**: add the change name to the jot's YAML frontmatter as \`plans: [<change-name>]\` (append to the list if one exists). Change nothing else in the jot. jot tracks the plan from there: proposed, in progress as tasks are ticked, done, then archived.
 
-5. **Stop after planning.** Do not implement anything. Summarise the change in 3–5 bullets and tell the user they can review and edit it in jot's **Plans** sidebar, then click **Apply** (or run \`/openspec-apply-change <change-name>\`) when ready.
+5. **Stop after planning.** Do not implement anything. Summarise the change in 3–5 bullets and tell the user they can review it in jot's **Plans** sidebar, then click **Apply** (or run \`/openspec-apply-change <change-name>\`) when ready.
 `;
 
 /** Path of a sibling skill next to the jot-attach skill (`.claude/skills/<name>/SKILL.md`). */
 export function siblingSkillPath(jotAttachSkillPath: string, name: string): string {
   return path.join(path.dirname(path.dirname(jotAttachSkillPath)), name, "SKILL.md");
+}
+
+/**
+ * Rewrites jot's own skills when they exist but are out of date (after a jot
+ * upgrade). Skills that were never installed are left alone.
+ */
+export function refreshJotSkillsIfStale(skillPath: string): void {
+  if (!fs.existsSync(skillPath)) return;
+  const planSkillPath = siblingSkillPath(skillPath, "jot-plan");
+  const current = (p: string, content: string) => fs.existsSync(p) && fs.readFileSync(p, "utf8") === content;
+  if (current(skillPath, JOT_ATTACH_SKILL_CONTENT) && current(planSkillPath, JOT_PLAN_SKILL_CONTENT)) return;
+  try {
+    writeJotAttachSkill(skillPath);
+  } catch {
+    // read-only checkout; the Settings dialog can still refresh them
+  }
 }
 
 /** Writes all jot skills (/jot-attach and /jot-plan). Returns true if jot-attach was newly created. */

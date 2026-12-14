@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import type { InitResult } from "../shared/types.js";
-import { DEFAULT_MAX_WORDS, DEFAULT_PORT } from "../shared/types.js";
+import { DEFAULT_PORT } from "../shared/types.js";
 import {
   buildProjectPaths,
   findExistingJotsProject,
@@ -38,7 +38,6 @@ export function initJotProject(startDir: string): InitResult {
     if (!fs.existsSync(existing.configPath)) {
       const sys = readSystemConfig();
       writeProjectConfig(existing.configPath, {
-        maxWords: sys.maxWords ?? DEFAULT_MAX_WORDS,
         port: sys.port ?? DEFAULT_PORT,
       });
       createdPaths.push(existing.configPath);
@@ -69,7 +68,6 @@ export function initJotProject(startDir: string): InitResult {
 
   const sys = readSystemConfig();
   writeProjectConfig(paths.configPath, {
-    maxWords: sys.maxWords ?? DEFAULT_MAX_WORDS,
     port: sys.port ?? DEFAULT_PORT,
     planner: sys.planner ?? "openspec",
   });

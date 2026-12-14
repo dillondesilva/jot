@@ -7,13 +7,12 @@ import { WebSocketServer, type WebSocket } from "ws";
 import * as pty from "node-pty";
 import type { ProjectPaths } from "../core/project.js";
 import {
-  clampMaxWords,
   resolveEffectiveConfig,
   writeProjectConfig,
   writeSystemConfig,
 } from "../core/config.js";
 import { JotStorage, resolveSafeChild } from "../core/storage.js";
-import { writeJotAttachSkill } from "../core/skill.js";
+import { refreshJotSkillsIfStale, writeJotAttachSkill } from "../core/skill.js";
 import {
   createPlan,
   getPlannerStatus,
@@ -30,8 +29,6 @@ import {
 import { createWorkspaceWatcher } from "./watcher.js";
 import { attachChatServer } from "./chat.js";
 import {
-  MAX_MAX_WORDS,
-  MIN_MAX_WORDS,
   type JotConfigResponse,
   type PlansResponse,
   type SaveDiagramPayload,
@@ -100,6 +97,7 @@ export interface RunningJotServer {
 export async function startJotServer(options: JotServerOptions): Promise<RunningJotServer> {
   const { paths } = options;
   const storage = new JotStorage(paths);
+  refreshJotSkillsIfStale(paths.skillPath);
   const app = express();
 
   app.disable("x-powered-by");
@@ -134,18 +132,10 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
 
   app.patch("/api/config", (req, res) => {
     const body = req.body as {
-      maxWords?: unknown;
       planner?: unknown;
       scope?: "project" | "system" | "both";
     };
-    const patch: { maxWords?: number; planner?: "openspec" | "none" } = {};
-    if (body.maxWords !== undefined) {
-      if (typeof body.maxWords !== "number" || !Number.isFinite(body.maxWords)) {
-        res.status(400).json({ error: `maxWords must be a number between ${MIN_MAX_WORDS} and ${MAX_MAX_WORDS}.` });
-        return;
-      }
-      patch.maxWords = clampMaxWords(body.maxWords);
-    }
+    const patch: { planner?: "openspec" | "none" } = {};
     if (body.planner !== undefined) {
       if (body.planner !== "openspec" && body.planner !== "none") {
         res.status(400).json({ error: 'planner must be "openspec" or "none".' });
@@ -215,8 +205,7 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         res.status(400).json({ error: "Both title and body must be strings." });
         return;
       }
-      const { effective } = resolveEffectiveConfig(paths.configPath);
-      const saved = storage.saveJot(payload, effective.maxWords);
+      const saved = storage.saveJot(payload);
       res.json({ jot: saved });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to save jot." });

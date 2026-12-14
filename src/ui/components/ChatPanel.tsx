@@ -396,7 +396,7 @@ export function ChatPanel({ projectRoot, getContext, view, queuedPrompt }: ChatP
         ? [
             { label: "What's next?", prompt: "Which unchecked task in this plan should I do next, and why? Be brief." },
             { label: "Check vs source jot", prompt: "Does this plan still match its source jot? List any drift." },
-            { label: "Validate & fix", prompt: `Run \`openspec validate ${view.name}\` and fix any issues in the plan files.` },
+            { label: "Write a follow-up jot", prompt: "This plan is a record, so don't edit it. Draft a short new jot (in jots/) for what should change next, linking the source jot with [[slug]]." },
           ]
         : [{ label: "Summarise spec", prompt: "Summarise this spec's requirements in 5 bullets." }];
 

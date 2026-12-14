@@ -6,6 +6,7 @@ import {
   extractReferencedDiagrams,
   extractReferencedImages,
 } from "../shared/wordCount.js";
+import { extractJotLinks } from "../shared/links.js";
 import type {
   DiagramSummary,
   JotDocument,
@@ -249,6 +250,7 @@ export class JotStorage {
       diagrams: extractReferencedDiagrams(parsed.body),
       images: extractReferencedImages(parsed.body),
       plans: parsed.plans,
+      links: extractJotLinks(parsed.body),
       body: parsed.body,
     };
   }
@@ -286,16 +288,10 @@ export class JotStorage {
     );
   }
 
-  saveJot(payload: SaveJotPayload, maxWords: number): JotDocument {
+  saveJot(payload: SaveJotPayload): JotDocument {
     const title = payload.title.trim() || "Untitled jot";
     const body = payload.body ?? "";
     const wordCount = countJotWords(body);
-
-    if (wordCount > maxWords) {
-      throw new Error(
-        `Jot exceeds the maximum word limit (${wordCount}/${maxWords} words). Trim ${wordCount - maxWords} words to save.`
-      );
-    }
 
     fs.mkdirSync(this.paths.jotsDir, { recursive: true });
 
@@ -339,6 +335,7 @@ export class JotStorage {
       diagrams: extractReferencedDiagrams(body),
       images: extractReferencedImages(body),
       plans: extras.plans,
+      links: extractJotLinks(body),
       body,
     };
   }

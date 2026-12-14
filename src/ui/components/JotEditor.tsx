@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -17,6 +18,7 @@ import {
   AlertCircle,
   Check,
   ClipboardList,
+  FileText,
   BookOpen,
   ImagePlus,
   Loader2,
@@ -25,6 +27,9 @@ import {
   PenTool,
 } from "lucide-react";
 import { countJotWords } from "@shared/wordCount";
+import { linkifyJotLinks, resolveJotLink } from "@shared/links";
+import type { JotSummary, PlanSummary } from "@shared/types";
+import { PlanStatusPill } from "@/components/LeftSidebar";
 import { EquationPopover } from "@/components/EquationPopover";
 import { jotApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -33,7 +38,6 @@ interface JotEditorProps {
   slug: string | null;
   title: string;
   body: string;
-  maxWords: number;
   isDirty: boolean;
   isSaving: boolean;
   saveError: string | null;
@@ -50,9 +54,45 @@ interface JotEditorProps {
   /** Bumped by the parent when diagram SVGs change, to bust image caches. */
   diagramVersion?: number;
   /** OpenSpec changes planned from this jot, shown at the foot of the page. */
-  linkedPlans?: { name: string; title: string }[];
-  onOpenPlan?: (name: string) => void;
+  linkedPlans?: PlanSummary[];
+  /** Opens a plan by id. */
+  onOpenPlan?: (id: string) => void;
+  /** All jots, for [[links]], autocomplete and the "Links to" list. */
+  jots?: JotSummary[];
+  /** Jots that link here. */
+  backlinks?: JotSummary[];
+  onOpenJot?: (slug: string) => void;
 }
+
+/** Pixel position of a caret in a textarea, via a mirror div with the same text styling. */
+function caretCoordinates(textarea: HTMLTextAreaElement, position: number): { top: number; left: number; height: number } {
+  const style = window.getComputedStyle(textarea);
+  const mirror = document.createElement("div");
+  for (const prop of [
+    "boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+    "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
+    "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight",
+    "textTransform", "wordSpacing", "tabSize",
+  ] as const) {
+    mirror.style[prop] = style[prop];
+  }
+  mirror.style.position = "absolute";
+  mirror.style.visibility = "hidden";
+  mirror.style.whiteSpace = "pre-wrap";
+  mirror.style.overflowWrap = "break-word";
+  mirror.style.top = "0";
+  mirror.style.left = "-9999px";
+  mirror.textContent = textarea.value.slice(0, position);
+  const marker = document.createElement("span");
+  marker.textContent = textarea.value.slice(position) || ".";
+  mirror.appendChild(marker);
+  document.body.appendChild(mirror);
+  const coords = { top: marker.offsetTop, left: marker.offsetLeft, height: parseFloat(style.lineHeight) || 24 };
+  document.body.removeChild(mirror);
+  return coords;
+}
+
+const LINK_TRIGGER = /\[\[([^\[\]\n|]*)$/;
 
 export interface JotEditorHandle {
   insertAtCursor: (snippet: string) => void;
@@ -84,7 +124,6 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
   slug,
   title,
   body,
-  maxWords,
   isDirty,
   isSaving,
   saveError,
@@ -99,6 +138,9 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
   diagramVersion = 0,
   linkedPlans,
   onOpenPlan,
+  jots = [],
+  backlinks = [],
+  onOpenJot,
 }, ref) {
   const [mode, setMode] = useState<"write" | "preview">("write");
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -111,7 +153,67 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const wordCount = useMemo(() => countJotWords(body), [body]);
-  const isOverLimit = wordCount > maxWords;
+
+  // [[ autocomplete: the open "[[" before the caret, what's typed after it, and where to draw the list
+  const [linkQuery, setLinkQuery] = useState<{ start: number; text: string; top: number; left: number } | null>(null);
+  const [linkIndex, setLinkIndex] = useState(0);
+  const linkOptions = useMemo(() => {
+    if (!linkQuery) return [];
+    const q = linkQuery.text.trim().toLowerCase();
+    return jots
+      .filter((j) => j.slug !== slug)
+      .filter((j) => !q || j.title.toLowerCase().includes(q) || j.slug.includes(q))
+      .slice(0, 8);
+  }, [linkQuery, jots, slug]);
+
+  const updateLinkQuery = useCallback((textarea: HTMLTextAreaElement) => {
+    const caret = textarea.selectionStart;
+    if (caret !== textarea.selectionEnd) return setLinkQuery(null);
+    const match = textarea.value.slice(0, caret).match(LINK_TRIGGER);
+    if (!match) return setLinkQuery(null);
+    const coords = caretCoordinates(textarea, caret);
+    setLinkQuery((prev) => {
+      if (!prev || prev.start !== caret - match[1].length) setLinkIndex(0);
+      return { start: caret - match[1].length, text: match[1], top: coords.top + coords.height, left: coords.left };
+    });
+  }, []);
+
+  const completeLink = useCallback(
+    (jot: JotSummary) => {
+      const textarea = textareaRef.current;
+      if (!textarea || !linkQuery) return;
+      const caret = textarea.selectionStart;
+      // Swallow a "]]" the user already typed after the caret
+      const after = body.slice(caret).startsWith("]]") ? caret + 2 : caret;
+      const inserted = `${jot.slug}]]`;
+      const next = body.slice(0, linkQuery.start) + inserted + body.slice(after);
+      onBodyChange(next);
+      setLinkQuery(null);
+      const pos = linkQuery.start + inserted.length;
+      window.requestAnimationFrame(() => {
+        textarea.focus();
+        textarea.setSelectionRange(pos, pos);
+      });
+    },
+    [body, linkQuery, onBodyChange]
+  );
+
+  const outgoing = useMemo(() => {
+    const seen = new Set<string>();
+    const resolved: JotSummary[] = [];
+    const missing: string[] = [];
+    for (const target of jots.find((j) => j.slug === slug)?.links ?? []) {
+      const jot = resolveJotLink(target, jots);
+      const key = jot ? jot.slug : `?${target}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (jot) resolved.push(jot);
+      else missing.push(target);
+    }
+    return { resolved, missing };
+  }, [jots, slug]);
+
+  const renderedBody = useMemo(() => linkifyJotLinks(body, jots), [body, jots]);
 
   const insertAtCursor = useCallback(
     (snippet: string) => {
@@ -240,7 +342,7 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
     window.setTimeout(() => setJustAttached(false), 1800);
   };
 
-  const canSave = !isOverLimit && !isSaving && (title.trim().length > 0 || body.trim().length > 0);
+  const canSave = !isSaving && (title.trim().length > 0 || body.trim().length > 0);
 
   const status = !slug
     ? "Draft"
@@ -254,7 +356,7 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
 
   const iconBtn =
     "inline-flex h-8 w-8 items-center justify-center rounded-md text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-800 disabled:pointer-events-none disabled:opacity-40";
-  const nothingToSend = isOverLimit || (!slug && !body.trim() && !title.trim());
+  const nothingToSend = (!slug && !body.trim() && !title.trim());
 
   return (
     <div
@@ -353,36 +455,129 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
             className="w-full bg-transparent text-[2rem] font-bold leading-tight tracking-tight text-stone-900 placeholder:text-stone-300 focus:outline-none"
           />
 
-          {(isOverLimit || saveError || mediaError) && (
+          {(saveError || mediaError) && (
             <div className="mt-3 flex items-center gap-2 text-xs text-red-600">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
               <span>
-                {isOverLimit
-                  ? `${wordCount - maxWords} words over the ${maxWords}-word limit. Trim it to save.`
-                  : saveError || mediaError}
+                {saveError || mediaError}
               </span>
             </div>
           )}
 
-          <div className="mt-5 flex-1">
+          <div className="relative mt-5 flex-1">
             {mode === "write" ? (
               <textarea
                 ref={textareaRef}
                 value={body}
-                onChange={(e) => onBodyChange(e.target.value)}
+                onChange={(e) => {
+                  onBodyChange(e.target.value);
+                  updateLinkQuery(e.target);
+                }}
+                onKeyDown={(e) => {
+                  if (!linkQuery || linkOptions.length === 0) {
+                    if (linkQuery && e.key === "Escape") setLinkQuery(null);
+                    return;
+                  }
+                  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    const step = e.key === "ArrowDown" ? 1 : -1;
+                    setLinkIndex((i) => (i + step + linkOptions.length) % linkOptions.length);
+                  } else if (e.key === "Enter" || e.key === "Tab") {
+                    e.preventDefault();
+                    completeLink(linkOptions[Math.min(linkIndex, linkOptions.length - 1)]);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    setLinkQuery(null);
+                  }
+                }}
+                onClick={(e) => updateLinkQuery(e.currentTarget)}
+                onBlur={() => window.setTimeout(() => setLinkQuery(null), 120)}
                 onPaste={handlePaste}
-                placeholder="Start writing. Paste or drop images, add $equations$, sketch a diagram…"
+                placeholder="Start writing. Type [[ to link another jot, paste or drop images, add $equations$…"
                 style={autoGrowStyle}
                 className="min-h-[50vh] w-full resize-none bg-transparent text-[16px] leading-7 text-stone-800 placeholder:text-stone-300 focus:outline-none"
                 spellCheck
               />
-            ) : body.trim() ? (
+            ) : null}
+            {mode === "write" && linkQuery && (
+              <div
+                className="absolute z-20 w-72 overflow-hidden rounded-lg border border-stone-200 bg-white py-1 shadow-lg"
+                style={{ top: linkQuery.top + 4, left: Math.min(linkQuery.left, 400) }}
+                role="listbox"
+                aria-label="Link a jot"
+              >
+                <div className="px-3 pb-1 pt-0.5 text-[10px] font-medium uppercase tracking-wider text-stone-400">
+                  Link a jot
+                </div>
+                {linkOptions.length === 0 ? (
+                  <div className="px-3 py-1.5 text-xs text-stone-400">No matching jots</div>
+                ) : (
+                  linkOptions.map((jot, i) => (
+                    <button
+                      key={jot.slug}
+                      type="button"
+                      role="option"
+                      aria-selected={i === linkIndex}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        completeLink(jot);
+                      }}
+                      onMouseEnter={() => setLinkIndex(i)}
+                      className={cn(
+                        "flex w-full flex-col px-3 py-1.5 text-left",
+                        i === linkIndex ? "bg-stone-100" : "hover:bg-stone-50"
+                      )}
+                    >
+                      <span className="truncate text-sm text-stone-800">{jot.title}</span>
+                      <span className="truncate font-mono text-[10px] text-stone-400">{jot.slug}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+            {mode === "write" ? null : body.trim() ? (
               <article className="jot-markdown prose prose-stone max-w-none prose-h1:text-[2rem] prose-h1:font-bold prose-h1:mb-6 prose-h2:text-xl prose-h2:mt-8 prose-h3:text-lg prose-headings:tracking-tight prose-code:rounded prose-code:bg-stone-100 prose-code:px-1 prose-code:py-0.5 prose-code:font-mono prose-code:text-[14px] prose-code:before:content-none prose-code:after:content-none">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm, remarkMath]}
                   rehypePlugins={[rehypeKatex]}
-                  urlTransform={(url) => resolveMediaSrc(url, diagramVersion)}
+                  urlTransform={(url) =>
+                    url.startsWith("jot:") || url.startsWith("jot-missing:") ? url : resolveMediaSrc(url, diagramVersion)
+                  }
                   components={{
+                    a: ({ href, children }) => {
+                      if (href?.startsWith("jot:")) {
+                        const target = href.slice(4);
+                        return (
+                          <a
+                            href={`#${target}`}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              onOpenJot?.(target);
+                            }}
+                            className="jot-wikilink"
+                          >
+                            {children}
+                          </a>
+                        );
+                      }
+                      if (href?.startsWith("jot-missing:")) {
+                        return (
+                          <span
+                            className="jot-wikilink-missing"
+                            title={`No jot called “${decodeURIComponent(href.slice(12))}” yet`}
+                          >
+                            {children}
+                          </span>
+                        );
+                      }
+                      return href ? (
+                        <a href={href} target="_blank" rel="noreferrer">
+                          {children}
+                        </a>
+                      ) : (
+                        <>{children}</>
+                      );
+                    },
                     img: ({ src, alt }) => {
                       const diagramMatch = src?.match(/\/api\/files\/diagrams\/([^?]+)\.svg/);
                       const diagramName = diagramMatch ? decodeURIComponent(diagramMatch[1]) : null;
@@ -404,7 +599,7 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
                     },
                   }}
                 >
-                  {body}
+                  {renderedBody}
                 </ReactMarkdown>
               </article>
             ) : (
@@ -418,22 +613,60 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
             )}
           </div>
 
-          {linkedPlans && linkedPlans.length > 0 && (
-            <div className="mt-12 border-t border-stone-100 pt-4">
-              <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-stone-400">Plans</div>
-              <div className="flex flex-wrap gap-1.5">
-                {linkedPlans.map((p) => (
-                  <button
-                    key={p.name}
-                    type="button"
-                    onClick={() => onOpenPlan?.(p.name)}
-                    className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-amber-800 transition-colors hover:bg-amber-50"
-                  >
-                    <ClipboardList className="h-3.5 w-3.5" />
-                    {p.title}
-                  </button>
-                ))}
-              </div>
+          {slug && ((linkedPlans?.length ?? 0) > 0 || outgoing.resolved.length > 0 || outgoing.missing.length > 0 || backlinks.length > 0) && (
+            <div className="mt-12 space-y-5 border-t border-stone-100 pt-5">
+              {linkedPlans && linkedPlans.length > 0 && (
+                <FooterSection title="Plans">
+                  {linkedPlans.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => onOpenPlan?.(p.id)}
+                      className="flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-stone-50"
+                    >
+                      <ClipboardList className="h-3.5 w-3.5 shrink-0 text-stone-400" />
+                      <span className="min-w-0 flex-1 truncate text-sm text-stone-800">{p.title}</span>
+                      <PlanStatusPill status={p.status} />
+                      <span className="w-28 shrink-0 text-right font-mono text-[10px] text-stone-400">
+                        {p.status === "archived"
+                          ? `shipped ${p.archivedAt ?? ""}`
+                          : p.tasksTotal > 0
+                            ? `${p.tasksDone}/${p.tasksTotal} tasks`
+                            : p.createdAt
+                              ? `since ${p.createdAt}`
+                              : ""}
+                      </span>
+                    </button>
+                  ))}
+                </FooterSection>
+              )}
+              {(outgoing.resolved.length > 0 || outgoing.missing.length > 0) && (
+                <FooterSection title="Links to">
+                  <div className="flex flex-wrap gap-1.5 px-1">
+                    {outgoing.resolved.map((j) => (
+                      <JotChip key={j.slug} jot={j} onOpen={onOpenJot} />
+                    ))}
+                    {outgoing.missing.map((target) => (
+                      <span
+                        key={target}
+                        className="inline-flex items-center rounded-md px-2 py-1 text-sm text-stone-400 line-through decoration-stone-300"
+                        title="No jot with this name yet"
+                      >
+                        {target}
+                      </span>
+                    ))}
+                  </div>
+                </FooterSection>
+              )}
+              {backlinks.length > 0 && (
+                <FooterSection title="Referenced by">
+                  <div className="flex flex-wrap gap-1.5 px-1">
+                    {backlinks.map((j) => (
+                      <JotChip key={j.slug} jot={j} onOpen={onOpenJot} />
+                    ))}
+                  </div>
+                </FooterSection>
+              )}
             </div>
           )}
         </div>
@@ -441,8 +674,8 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
 
       {/* Status bar, bottom-right like Obsidian */}
       <div className="pointer-events-none absolute bottom-2 right-3 flex items-center gap-2 rounded-md bg-white/90 px-2 py-1 text-[11px] text-stone-400">
-        <span className={cn("tabular-nums", isOverLimit && "font-medium text-red-600")}>
-          {wordCount} / {maxWords} words
+        <span className="tabular-nums">
+          {wordCount} {wordCount === 1 ? "word" : "words"}
         </span>
         {status && <span>· {status}</span>}
         {!slug && (
@@ -466,3 +699,25 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
     </div>
   );
 });
+
+function FooterSection({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div>
+      <div className="mb-1.5 px-1 text-[11px] font-medium uppercase tracking-wider text-stone-400">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function JotChip({ jot, onOpen }: { jot: JotSummary; onOpen?: (slug: string) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen?.(jot.slug)}
+      className="inline-flex items-center gap-1.5 rounded-md bg-stone-50 px-2 py-1 text-sm text-stone-700 ring-1 ring-stone-200/70 transition-colors hover:bg-stone-100 hover:text-stone-900"
+    >
+      <FileText className="h-3.5 w-3.5 text-stone-400" />
+      {jot.title}
+    </button>
+  );
+}
