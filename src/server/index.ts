@@ -67,6 +67,9 @@ function isLocalOrigin(origin: string | undefined): boolean {
 }
 
 function resolveShell(): string {
+  if (process.platform === "win32") {
+    return "powershell.exe";
+  }
   const envShell = process.env.SHELL;
   if (envShell && fs.existsSync(envShell)) {
     return envShell;
@@ -75,8 +78,11 @@ function resolveShell(): string {
   return "/bin/sh";
 }
 
-/** Quote a string for POSIX shells. */
+/** Quote a string for the terminal's shell (POSIX, or PowerShell on Windows). */
 function shellQuote(value: string): string {
+  if (process.platform === "win32") {
+    return `'${value.replace(/'/g, "''")}'`;
+  }
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
@@ -478,6 +484,12 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     if (openspecCli?.binDir) {
       cleanEnv.PATH = `${openspecCli.binDir}${path.delimiter}${cleanEnv.PATH ?? ""}`;
     }
+    // The desktop app adds a directory of shims (e.g. `openspec`) after the user's own PATH
+    if (process.env.JOT_TERMINAL_EXTRA_PATH) {
+      cleanEnv.PATH = `${cleanEnv.PATH ?? ""}${path.delimiter}${process.env.JOT_TERMINAL_EXTRA_PATH}`;
+    }
+    delete cleanEnv.ELECTRON_RUN_AS_NODE;
+    delete cleanEnv.JOT_TERMINAL_EXTRA_PATH;
 
     let term: pty.IPty;
     try {
@@ -527,9 +539,11 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         } else if (msg.type === "claude-command" && typeof msg.data === "string" && msg.data.startsWith("/")) {
           // If the shell itself is in the foreground, start Claude Code with the
           // command as its first prompt; otherwise type into the running claude.
-          const foreground = path.basename(term.process || "");
-          const shellName = path.basename(shell);
-          const atShellPrompt = foreground === shellName || ["bash", "zsh", "sh", "fish", "dash"].includes(foreground);
+          const foreground = path.basename(term.process || "").toLowerCase();
+          const shellName = path.basename(shell).toLowerCase();
+          const atShellPrompt =
+            foreground === shellName ||
+            ["bash", "zsh", "sh", "fish", "dash", "powershell.exe", "pwsh.exe", "cmd.exe"].includes(foreground);
           term.write(atShellPrompt ? `claude ${shellQuote(msg.data)}\r` : `${msg.data}\r`);
         } else if (
           msg.type === "resize" &&

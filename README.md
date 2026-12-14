@@ -65,6 +65,43 @@ Chat uses your existing Claude Code sign-in and is billed like any Claude Code s
   - System & project settings modal for adjusting `maxWords`
 - **Side-by-side Terminal & `/jot-attach`** — Real interactive PTY terminal right beside your jot so you can launch `claude` and run `/jot-attach <slug>` (or click **Attach** / **`/jot-attach`**) to pass the jot, its Excalidraw diagram semantics, and images into Claude Code as context.
 
+## Desktop app
+
+jot also ships as a desktop app for macOS, Windows and Linux, built with Electron. It's the same studio in its own window, with no terminal or Node install needed. Download it from [GitHub Releases](https://github.com/dillondesilva/jot/releases):
+
+| Platform | File |
+|----------|------|
+| macOS (Apple Silicon / Intel) | `Jot-<version>-mac-arm64.dmg` / `Jot-<version>-mac-x64.dmg` |
+| Windows *(experimental)* | `Jot-<version>-win-x64.exe` |
+| Linux | `Jot-<version>-linux-x86_64.AppImage` or `Jot-<version>-linux-amd64.deb` |
+
+- **Open a folder** (⌘O / Ctrl+O) to work in a project. If it has no `jots/` yet, jot offers to set it up, with OpenSpec too. Each project opens in its own window, and the app reopens your last project on launch.
+- **Everything is bundled.** The app includes OpenSpec and the Claude Code binary for the chat panel. The terminal gets an `openspec` command even if you never installed it. Your own `claude`, `git` and globally installed `openspec` are picked up from your shell's `PATH`.
+- **Chat** uses your existing Claude Code sign-in, as in the browser version.
+
+The builds aren't code-signed or notarized yet:
+
+- **macOS:** after dragging Jot to Applications, run `xattr -dr com.apple.quarantine /Applications/Jot.app` once, or right-click the app and choose **Open**.
+- **Windows:** in SmartScreen, choose **More info → Run anyway**. The terminal uses PowerShell.
+
+The installers are large (around 200 MB) because each one includes the Claude Code binary that the chat panel runs.
+
+### Building the desktop app
+
+```bash
+npm install
+npm run desktop          # build and run it from source
+npm run dist:desktop     # package installers for this OS into release/
+```
+
+Releases are built by [`.github/workflows/release.yml`](.github/workflows/release.yml). Push a version tag and the workflow builds every platform and publishes the installers to a GitHub release:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+Running the workflow by hand (**Actions → Release desktop app → Run workflow**) builds the installers as downloadable artifacts. Fill in the tag field to publish a release as well.
+
 ## Installation
 
 ### Prerequisites
