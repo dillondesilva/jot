@@ -67,6 +67,73 @@ interface ParsedMarkdown {
   createdAt: string;
   updatedAt: string;
   body: string;
+  /** OpenSpec change names from the `plans:` frontmatter key. */
+  plans: string[];
+  /** Frontmatter lines jot doesn't manage, preserved verbatim on save. */
+  extraFrontmatter: string[];
+}
+
+const MANAGED_KEYS = new Set(["title", "created", "updated", "words", "plans"]);
+const PLAN_NAME_REGEX = /^[a-z0-9][a-z0-9-_]{0,79}$/;
+
+/**
+ * Splits frontmatter into jot-managed keys, the `plans` list (inline
+ * `[a, b]` or a `- item` block), and everything else (kept verbatim).
+ */
+function splitFrontmatter(header: string): {
+  meta: Record<string, string>;
+  plans: string[];
+  extra: string[];
+} {
+  const meta: Record<string, string> = {};
+  const plans: string[] = [];
+  const extra: string[] = [];
+  let currentKey: string | null = null;
+
+  for (const line of header.split(/\r?\n/)) {
+    const isContinuation = /^\s+\S/.test(line) || /^\s*-\s/.test(line);
+    if (isContinuation && currentKey) {
+      if (currentKey === "plans") {
+        const item = line.replace(/^\s*-\s*/, "").trim().replace(/^["']|["']$/g, "");
+        if (PLAN_NAME_REGEX.test(item)) plans.push(item);
+      } else if (!MANAGED_KEYS.has(currentKey)) {
+        extra.push(line);
+      }
+      continue;
+    }
+
+    const idx = line.indexOf(":");
+    if (idx === -1) {
+      if (line.trim()) extra.push(line);
+      currentKey = null;
+      continue;
+    }
+    const key = line.slice(0, idx).trim();
+    let value = line.slice(idx + 1).trim();
+    currentKey = key;
+
+    if (key === "plans") {
+      const inline = value.replace(/^\[|\]$/g, "");
+      for (const raw of inline.split(",")) {
+        const item = raw.trim().replace(/^["']|["']$/g, "");
+        if (PLAN_NAME_REGEX.test(item)) plans.push(item);
+      }
+      continue;
+    }
+    if (!MANAGED_KEYS.has(key)) {
+      extra.push(line);
+      continue;
+    }
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1).replace(/\\"/g, '"');
+    }
+    meta[key] = value;
+  }
+
+  return { meta, plans: [...new Set(plans)], extra };
 }
 
 function parseFrontmatter(raw: string, fallbackSlug: string, mtimeIso: string): ParsedMarkdown {
@@ -78,32 +145,22 @@ function parseFrontmatter(raw: string, fallbackSlug: string, mtimeIso: string): 
       createdAt: mtimeIso,
       updatedAt: mtimeIso,
       body: raw.trimEnd(),
+      plans: [],
+      extraFrontmatter: [],
     };
   }
 
   const header = fmMatch[1];
   const body = fmMatch[2].replace(/^\r?\n/, "");
-  const meta: Record<string, string> = {};
-
-  for (const line of header.split(/\r?\n/)) {
-    const idx = line.indexOf(":");
-    if (idx === -1) continue;
-    const key = line.slice(0, idx).trim();
-    let value = line.slice(idx + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1).replace(/\\"/g, '"');
-    }
-    meta[key] = value;
-  }
+  const { meta, plans, extra } = splitFrontmatter(header);
 
   return {
     title: meta.title || fallbackSlug.replace(/-/g, " "),
     createdAt: meta.created || mtimeIso,
     updatedAt: meta.updated || mtimeIso,
     body,
+    plans,
+    extraFrontmatter: extra,
   };
 }
 
@@ -113,6 +170,8 @@ function serializeJotMarkdown(doc: {
   updatedAt: string;
   wordCount: number;
   body: string;
+  plans?: string[];
+  extraFrontmatter?: string[];
 }): string {
   const safeTitle = doc.title.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   const lines = [
@@ -121,6 +180,8 @@ function serializeJotMarkdown(doc: {
     `created: ${doc.createdAt}`,
     `updated: ${doc.updatedAt}`,
     `words: ${doc.wordCount}`,
+    ...(doc.plans && doc.plans.length > 0 ? [`plans: [${doc.plans.join(", ")}]`] : []),
+    ...(doc.extraFrontmatter ?? []),
     "---",
     "",
     doc.body.trimEnd(),
@@ -187,8 +248,42 @@ export class JotStorage {
       updatedAt: parsed.updatedAt,
       diagrams: extractReferencedDiagrams(parsed.body),
       images: extractReferencedImages(parsed.body),
+      plans: parsed.plans,
       body: parsed.body,
     };
+  }
+
+  /** Frontmatter `plans` + unmanaged lines for a jot, used to preserve them across saves. */
+  private readFrontmatterExtras(slug: string): { plans: string[]; extra: string[] } {
+    const filePath = resolveSafeChild(this.paths.jotsDir, `${slug}.md`);
+    if (!fs.existsSync(filePath)) return { plans: [], extra: [] };
+    const parsed = parseFrontmatter(fs.readFileSync(filePath, "utf8"), slug, new Date().toISOString());
+    return { plans: parsed.plans, extra: parsed.extraFrontmatter };
+  }
+
+  /** Adds an OpenSpec change to a jot's `plans:` frontmatter without touching the body. */
+  linkPlan(slug: string, planName: string): void {
+    const validSlug = assertValidSlug(slug);
+    if (!PLAN_NAME_REGEX.test(planName)) {
+      throw new Error(`Invalid plan name "${planName}".`);
+    }
+    const doc = this.readJot(validSlug);
+    if (!doc || doc.plans.includes(planName)) return;
+    const { extra } = this.readFrontmatterExtras(validSlug);
+    const filePath = resolveSafeChild(this.paths.jotsDir, `${validSlug}.md`);
+    fs.writeFileSync(
+      filePath,
+      serializeJotMarkdown({
+        title: doc.title,
+        createdAt: doc.createdAt,
+        updatedAt: doc.updatedAt,
+        wordCount: doc.wordCount,
+        body: doc.body,
+        plans: [...doc.plans, planName],
+        extraFrontmatter: extra,
+      }),
+      "utf8"
+    );
   }
 
   saveJot(payload: SaveJotPayload, maxWords: number): JotDocument {
@@ -218,6 +313,7 @@ export class JotStorage {
     }
 
     const existing = this.readJot(slug);
+    const extras = existing ? this.readFrontmatterExtras(slug) : { plans: [], extra: [] };
     const now = new Date().toISOString();
     const createdAt = existing?.createdAt ?? now;
     const filePath = resolveSafeChild(this.paths.jotsDir, `${slug}.md`);
@@ -228,6 +324,8 @@ export class JotStorage {
       updatedAt: now,
       wordCount,
       body,
+      plans: extras.plans,
+      extraFrontmatter: extras.extra,
     });
     fs.writeFileSync(filePath, content, "utf8");
 
@@ -240,6 +338,7 @@ export class JotStorage {
       updatedAt: now,
       diagrams: extractReferencedDiagrams(body),
       images: extractReferencedImages(body),
+      plans: extras.plans,
       body,
     };
   }

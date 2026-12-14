@@ -10,12 +10,25 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
-import { Paperclip, RotateCcw, Sparkles, Terminal as TerminalIcon } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronUp,
+  Paperclip,
+  RotateCcw,
+  Sparkles,
+  Terminal as TerminalIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 export interface TerminalPaneHandle {
   sendCommand: (command: string, execute?: boolean) => void;
+  /**
+   * Run a Claude Code slash command. If `claude` is already the foreground
+   * process it is typed into the running session; otherwise the server starts
+   * `claude "<command>"` in the shell.
+   */
+  sendClaudeCommand: (command: string) => void;
   focus: () => void;
 }
 
@@ -23,12 +36,18 @@ interface TerminalPaneProps {
   projectRoot?: string;
   activeSlug: string | null;
   onAttachCurrent?: () => void;
+  /** Drawer mode: when collapsed only the header strip is shown, the shell keeps running. */
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
 }
 
 type ConnectionState = "connecting" | "connected" | "disconnected";
 
 export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
-  function TerminalPane({ projectRoot, activeSlug, onAttachCurrent }, ref) {
+  function TerminalPane(
+    { projectRoot, activeSlug, onAttachCurrent, collapsed = false, onToggleCollapsed },
+    ref
+  ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const termRef = useRef<Terminal | null>(null);
     const fitRef = useRef<FitAddon | null>(null);
@@ -48,6 +67,13 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       () => ({
         sendCommand(command: string, execute = true) {
           sendRaw(execute ? `${command}\r` : command);
+          termRef.current?.focus();
+        },
+        sendClaudeCommand(command: string) {
+          const ws = wsRef.current;
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "claude-command", data: command }));
+          }
           termRef.current?.focus();
         },
         focus() {
@@ -109,6 +135,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       wsRef.current = ws;
 
       const sendResize = () => {
+        // Skip while the drawer is minimised so the shell (and claude's TUI) keep their size
+        if (container.clientHeight < 40) return;
         fitAddon.fit();
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(
@@ -184,8 +212,25 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
 
     return (
       <section className="flex h-full flex-col bg-[#0e1015] text-zinc-200">
-        <header className="flex items-center justify-between gap-2 border-b border-zinc-800/90 bg-[#12151c] px-3.5 py-2.5 shrink-0">
+        <header
+          className={cn(
+            "flex h-9 shrink-0 items-center justify-between gap-2 bg-[#12151c] px-3",
+            !collapsed && "border-b border-zinc-800/90"
+          )}
+          onDoubleClick={onToggleCollapsed}
+        >
           <div className="flex items-center gap-2 min-w-0">
+            {onToggleCollapsed && (
+              <button
+                type="button"
+                onClick={onToggleCollapsed}
+                className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                title={collapsed ? "Show terminal (Ctrl+`)" : "Minimise terminal (Ctrl+`)"}
+                aria-label={collapsed ? "Show terminal" : "Minimise terminal"}
+              >
+                {collapsed ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </button>
+            )}
             <TerminalIcon className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
             <span className="text-xs font-medium text-zinc-200">Terminal</span>
             <span
@@ -199,9 +244,14 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               )}
               title={status}
             />
-            <span className="hidden xl:inline truncate font-mono text-[11px] text-zinc-500">
+            <span className="hidden sm:inline truncate font-mono text-[11px] text-zinc-500">
               {shortPath}
             </span>
+            {collapsed && (
+              <span className="hidden md:inline truncate text-[11px] text-zinc-500">
+                · minimised, still running
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -209,7 +259,10 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               type="button"
               variant="terminal"
               size="xs"
-              onClick={() => sendRaw("claude\r")}
+              onClick={() => {
+                if (collapsed) onToggleCollapsed?.();
+                sendRaw("claude\r");
+              }}
               disabled={status !== "connected"}
               title="Start Claude Code in this project"
               className="gap-1 font-mono text-[11px]"
@@ -252,11 +305,15 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
 
         <div
           ref={containerRef}
-          className="flex-1 min-h-0 overflow-hidden"
+          className={cn(
+            "overflow-hidden pl-2",
+            // Keep xterm laid out (not display:none) so it can measure fonts while minimised
+            collapsed ? "invisible h-0 flex-none" : "flex-1 min-h-0 pt-1"
+          )}
           onClick={() => termRef.current?.focus()}
         />
 
-        <footer className="flex items-center justify-between border-t border-zinc-800/80 bg-[#12151c] px-3.5 py-1.5 text-[11px] text-zinc-500 shrink-0">
+        <footer className={cn(collapsed && "hidden", "flex items-center justify-between border-t border-zinc-800/80 bg-[#12151c] px-3.5 py-1.5 text-[11px] text-zinc-500 shrink-0")}>
           <span className="truncate">
             Run <code className="font-mono text-zinc-300">claude</code>, then type{" "}
             <code className="font-mono text-amber-300/90">

@@ -47,9 +47,48 @@ The user invoked \`/jot-attach\` with argument: \`$ARGUMENTS\`
    - Treat the attached jot(s) as authoritative context for the user's current or next instructions.
 `;
 
+export const JOT_PLAN_SKILL_CONTENT = `---
+name: jot-plan
+description: Turn a jot from the project's jots/ folder into an OpenSpec change (proposal, specs, design, tasks) and link the two together.
+argument-hint: "<slug | latest>"
+---
+
+# Plan a Jot with OpenSpec
+
+The user wants to turn a short-form jot into an OpenSpec change. Argument: \`$ARGUMENTS\`
+
+## Steps
+
+1. **Load the jot** exactly as \`/jot-attach\` does:
+   - Resolve \`$ARGUMENTS\` to \`jots/<slug>.md\` (\`latest\` = most recently modified jot).
+   - Read it in full, plus any referenced \`jots/diagrams/<name>.excalidraw\` (interpret shapes, labels and arrows) and \`jots/assets/*\` images.
+
+2. **Check OpenSpec is set up**: run \`openspec list --json\`.
+   - If there is no OpenSpec root, stop and tell the user to click **Set up OpenSpec** in jot's Plans sidebar (or run \`openspec init\`). Do not create \`openspec/\` yourself.
+
+3. **Propose the change** by following the \`openspec-propose\` skill (\`/openspec-propose\`) with the jot as the description:
+   - Derive a kebab-case change name from the jot's title (e.g. "API rate limiter" -> \`add-api-rate-limiter\`). Ask only if the scope is genuinely ambiguous.
+   - Treat the jot (and its diagrams) as the source of truth for intent; carry its decisions, constraints and equations into the proposal, specs and design.
+   - Directly under the proposal's \`#\` heading, add this line (with the real slug): \`> Source jot: jots/<slug>.md\`. jot uses this to show the link between the jot and the plan.
+
+4. **Link the jot back to the plan**: add the change name to the jot's YAML frontmatter as \`plans: [<change-name>]\` (append to the list if one exists). Change nothing else in the jot.
+
+5. **Stop after planning.** Do not implement anything. Summarise the change in 3–5 bullets and tell the user they can review and edit it in jot's **Plans** sidebar, then click **Apply** (or run \`/openspec-apply-change <change-name>\`) when ready.
+`;
+
+/** Path of a sibling skill next to the jot-attach skill (`.claude/skills/<name>/SKILL.md`). */
+export function siblingSkillPath(jotAttachSkillPath: string, name: string): string {
+  return path.join(path.dirname(path.dirname(jotAttachSkillPath)), name, "SKILL.md");
+}
+
+/** Writes all jot skills (/jot-attach and /jot-plan). Returns true if jot-attach was newly created. */
 export function writeJotAttachSkill(skillPath: string): boolean {
   const existed = fs.existsSync(skillPath);
   fs.mkdirSync(path.dirname(skillPath), { recursive: true });
   fs.writeFileSync(skillPath, JOT_ATTACH_SKILL_CONTENT, "utf8");
+
+  const planSkillPath = siblingSkillPath(skillPath, "jot-plan");
+  fs.mkdirSync(path.dirname(planSkillPath), { recursive: true });
+  fs.writeFileSync(planSkillPath, JOT_PLAN_SKILL_CONTENT, "utf8");
   return !existed;
 }

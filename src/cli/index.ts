@@ -12,6 +12,10 @@ import {
   writeSystemConfig,
 } from "../core/config.js";
 import { JotStorage } from "../core/storage.js";
+import { initOpenSpec, openspecDir, resolveOpenSpecCli } from "../core/openspec.js";
+import type { ProjectPaths } from "../core/project.js";
+import fs from "node:fs";
+import readline from "node:readline/promises";
 import { startJotServer } from "../server/index.js";
 import { MAX_MAX_WORDS, MIN_MAX_WORDS } from "../shared/types.js";
 
@@ -22,10 +26,52 @@ program
   .description("Minimal tweet-style markdown jots with Excalidraw diagrams, equations, and a Claude Code terminal")
   .version("0.1.0");
 
+/**
+ * Sets up OpenSpec next to jots/ so jots can be turned into plans. Asks first
+ * on an interactive terminal; `--openspec` / `--no-openspec` skip the question.
+ */
+async function maybeInitOpenSpec(paths: ProjectPaths, choice: boolean | undefined): Promise<void> {
+  const { effective } = resolveEffectiveConfig(paths.configPath);
+  if (effective.planner === "none" || fs.existsSync(openspecDir(paths))) return;
+  if (!resolveOpenSpecCli()) {
+    console.log("\nTip: install OpenSpec (npm i -g @fission-ai/openspec) to turn jots into plans.");
+    return;
+  }
+
+  let setUp = choice;
+  if (setUp === undefined) {
+    if (!process.stdin.isTTY) {
+      console.log("\nOpenSpec is available: run `jot init --openspec` to set up planning.");
+      return;
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    const answer = (await rl.question("\nSet up OpenSpec so jots can be turned into plans? (Y/n) ")).trim().toLowerCase();
+    rl.close();
+    setUp = answer === "" || answer === "y" || answer === "yes";
+  }
+  if (!setUp) {
+    writeProjectConfig(paths.configPath, { planner: "none" });
+    console.log("Skipped. Plans are hidden; re-enable with `jot config planner openspec`.");
+    return;
+  }
+
+  console.log("Setting up OpenSpec…");
+  try {
+    await initOpenSpec(paths);
+    console.log(`  openspec/                        Specs & change proposals (Plans sidebar)`);
+    console.log(`  .claude/skills/jot-plan/         Claude Code /jot-plan skill`);
+  } catch (err) {
+    console.error(`OpenSpec setup failed: ${err instanceof Error ? err.message : String(err)}`);
+    console.error("You can retry from the Plans sidebar in `jot open`, or run `openspec init` yourself.");
+  }
+}
+
 program
   .command("init")
-  .description("Initialize a single jots/ folder (with diagrams/, assets/, config, and /jot-attach skill)")
-  .action(() => {
+  .description("Initialize a single jots/ folder (with diagrams/, assets/, config, skills) and optionally OpenSpec")
+  .option("--openspec", "Also set up OpenSpec planning without asking")
+  .option("--no-openspec", "Don't set up OpenSpec")
+  .action(async (cmdOpts: { openspec?: boolean }) => {
     const result = initJotProject(process.cwd());
     const rel = (target: string) => path.relative(process.cwd(), target) || ".";
 
@@ -38,6 +84,7 @@ program
           console.log(`  + ${rel(p)}`);
         }
       }
+      await maybeInitOpenSpec(result, cmdOpts.openspec);
       console.log("\nNext step: run `jot new` to open the editor and Claude Code terminal.");
       return;
     }
@@ -48,6 +95,7 @@ program
     console.log(`  jots/assets/                     Pasted & uploaded images`);
     console.log(`  jots/config.json                 Project settings (maxWords: 800)`);
     console.log(`  .claude/skills/jot-attach/       Claude Code /jot-attach skill`);
+    await maybeInitOpenSpec(result, cmdOpts.openspec);
     console.log("\nNext steps:");
     console.log("  1. Run `jot new` to compose a short jot alongside a Claude Code terminal.");
     console.log("  2. In Claude Code, run `/jot-attach <slug>` (or `/jot-attach latest`) to pass a jot as context.");
@@ -194,6 +242,7 @@ program
         console.log("Effective jot settings:");
         console.log(`  maxWords : ${cfg.effective.maxWords} (allowed: ${MIN_MAX_WORDS}-${MAX_MAX_WORDS})`);
         console.log(`  port     : ${cfg.effective.port}`);
+        console.log(`  planner  : ${cfg.effective.planner}`);
         console.log(`\nSystem config : ${getSystemConfigPath()}`);
         if (paths) {
           console.log(`Project config: ${paths.configPath}`);
@@ -201,14 +250,28 @@ program
         return;
       }
 
-      if (key !== "maxWords" && key !== "port") {
-        console.error(`Unknown setting "${key}". Supported settings: maxWords, port.`);
+      if (key !== "maxWords" && key !== "port" && key !== "planner") {
+        console.error(`Unknown setting "${key}". Supported settings: maxWords, port, planner.`);
         process.exit(1);
       }
 
       if (value === undefined) {
         const cfg = resolveEffectiveConfig(paths?.configPath ?? "");
         console.log(cfg.effective[key]);
+        return;
+      }
+
+      const updateSystem = cmdOpts.system || (!cmdOpts.project);
+      const updateProject = Boolean(paths) && (cmdOpts.project || !cmdOpts.system);
+
+      if (key === "planner") {
+        if (value !== "openspec" && value !== "none") {
+          console.error('planner must be "openspec" or "none".');
+          process.exit(1);
+        }
+        if (updateSystem) writeSystemConfig({ planner: value });
+        if (updateProject && paths) writeProjectConfig(paths.configPath, { planner: value });
+        console.log(`Updated planner = ${value}`);
         return;
       }
 
@@ -222,9 +285,6 @@ program
         key === "maxWords"
           ? { maxWords: clampMaxWords(num) }
           : { port: Math.max(1024, Math.min(65535, Math.round(num))) };
-
-      const updateSystem = cmdOpts.system || (!cmdOpts.project);
-      const updateProject = Boolean(paths) && (cmdOpts.project || !cmdOpts.system);
 
       if (updateSystem) {
         writeSystemConfig(patch);

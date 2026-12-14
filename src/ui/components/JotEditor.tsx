@@ -1,4 +1,12 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -7,6 +15,7 @@ import "katex/dist/katex.min.css";
 import {
   AlertCircle,
   Check,
+  ClipboardList,
   Eye,
   ImagePlus,
   Loader2,
@@ -24,7 +33,6 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { WordCountRing } from "@/components/WordCountRing";
 import { EquationPopover } from "@/components/EquationPopover";
-import { ExcalidrawModal } from "@/components/ExcalidrawModal";
 import { jotApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -41,7 +49,22 @@ interface JotEditorProps {
   onBodyChange: (body: string) => void;
   onSave: () => Promise<string | null>;
   onAttachToTerminal: () => Promise<void>;
+  /** Hand the jot to OpenSpec (`/jot-plan`). Hidden when no planner is set up. */
+  onPlan?: () => Promise<void>;
+  /** Open the Excalidraw modal (owned by the workspace) for a new or existing diagram. */
+  onNewDiagram: () => void;
+  onEditDiagram: (name: string) => void;
+  /** Bumped by the parent when diagram SVGs change, to bust image caches. */
+  diagramVersion?: number;
 }
+
+export interface JotEditorHandle {
+  insertAtCursor: (snippet: string) => void;
+  /** Currently selected text in the body, if any. */
+  getSelection: () => string;
+}
+
+const autoGrowStyle = { fieldSizing: "content" } as CSSProperties;
 
 function resolveMediaSrc(rawSrc: string | undefined, diagramVersion: number): string {
   if (!rawSrc) return "";
@@ -61,7 +84,7 @@ function resolveMediaSrc(rawSrc: string | undefined, diagramVersion: number): st
   return "";
 }
 
-export function JotEditor({
+export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function JotEditor({
   slug,
   title,
   body,
@@ -74,15 +97,17 @@ export function JotEditor({
   onBodyChange,
   onSave,
   onAttachToTerminal,
-}: JotEditorProps) {
+  onPlan,
+  onNewDiagram,
+  onEditDiagram,
+  diagramVersion = 0,
+}, ref) {
   const [mode, setMode] = useState<"write" | "preview">("write");
-  const [diagramModalOpen, setDiagramModalOpen] = useState(false);
-  const [editingDiagramName, setEditingDiagramName] = useState<string | null>(null);
-  const [diagramVersion, setDiagramVersion] = useState(0);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [justAttached, setJustAttached] = useState(false);
+  const [justPlanned, setJustPlanned] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -163,8 +188,11 @@ export function JotEditor({
 
   const handleDrop = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
-      e.preventDefault();
       setIsDraggingFile(false);
+      // Plain-text drops (e.g. a diagram dragged from the sidebar) are inserted
+      // natively by the textarea at the drop position.
+      if (!e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
       const file = e.dataTransfer.files?.[0];
       if (file && file.type.startsWith("image/")) {
         void uploadImageFile(file);
@@ -173,14 +201,30 @@ export function JotEditor({
     [uploadImageFile]
   );
 
-  const handleOpenNewDiagram = () => {
-    setEditingDiagramName(null);
-    setDiagramModalOpen(true);
-  };
+  const handleOpenNewDiagram = onNewDiagram;
+  const handleEditDiagram = onEditDiagram;
 
-  const handleEditDiagram = (name: string) => {
-    setEditingDiagramName(name);
-    setDiagramModalOpen(true);
+  useImperativeHandle(
+    ref,
+    () => ({
+      insertAtCursor(snippet: string) {
+        setMode("write");
+        insertAtCursor(snippet);
+      },
+      getSelection() {
+        const textarea = textareaRef.current;
+        if (!textarea || mode !== "write") return "";
+        return body.slice(textarea.selectionStart ?? 0, textarea.selectionEnd ?? 0);
+      },
+    }),
+    [insertAtCursor, body, mode]
+  );
+
+  const handlePlanClick = async () => {
+    if (!onPlan) return;
+    await onPlan();
+    setJustPlanned(true);
+    window.setTimeout(() => setJustPlanned(false), 1800);
   };
 
   const handleAttachClick = async () => {
@@ -192,11 +236,12 @@ export function JotEditor({
   const canSave = !isOverLimit && !isSaving && (title.trim().length > 0 || body.trim().length > 0);
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto px-4 py-6 sm:px-8">
-      <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col">
+    <div className="flex h-full flex-col overflow-y-auto px-4 py-8 sm:px-10">
+      <div className="mx-auto flex w-full max-w-3xl flex-col">
         {/* Tweet-like focused composer card */}
         <div
           onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes("Files")) return;
             e.preventDefault();
             setIsDraggingFile(true);
           }}
@@ -260,7 +305,8 @@ export function JotEditor({
                 onChange={(e) => onBodyChange(e.target.value)}
                 onPaste={handlePaste}
                 placeholder="Write a focused note — drop an image, sketch a diagram, add $equations$, and keep it under 800 words..."
-                className="min-h-[300px] w-full resize-y bg-transparent text-[15px] leading-relaxed text-stone-800 placeholder:text-stone-300 focus:outline-none"
+                style={autoGrowStyle}
+                className="min-h-[300px] w-full resize-none bg-transparent text-[15px] leading-relaxed text-stone-800 placeholder:text-stone-300 focus:outline-none"
                 spellCheck
               />
             ) : body.trim() ? (
@@ -398,6 +444,25 @@ export function JotEditor({
                 </span>
               </Button>
 
+              {onPlan && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handlePlanClick}
+                  disabled={isOverLimit || (!slug && !body.trim() && !title.trim())}
+                  title="Turn this jot into an OpenSpec change (/jot-plan)"
+                  className="gap-1.5 border-amber-300 bg-amber-50 text-xs text-amber-900 hover:bg-amber-100"
+                >
+                  {justPlanned ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  ) : (
+                    <ClipboardList className="h-3.5 w-3.5 text-amber-700" />
+                  )}
+                  <span className="hidden sm:inline">{justPlanned ? "Planning…" : "Plan this →"}</span>
+                </Button>
+              )}
+
               <Button
                 type="button"
                 size="sm"
@@ -451,17 +516,6 @@ export function JotEditor({
         </div>
       </div>
 
-      <ExcalidrawModal
-        open={diagramModalOpen}
-        editingDiagramName={editingDiagramName}
-        onOpenChange={setDiagramModalOpen}
-        onSaved={({ markdownEmbed, isUpdate }) => {
-          setDiagramVersion((v) => v + 1);
-          if (!isUpdate) {
-            insertAtCursor(`\n${markdownEmbed}\n`);
-          }
-        }}
-      />
     </div>
   );
-}
+});

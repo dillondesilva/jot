@@ -3,8 +3,13 @@ import type {
   JotConfigResponse,
   JotDocument,
   JotSummary,
+  OpenSpecFile,
+  PlansResponse,
+  PlanSummary,
   SaveDiagramPayload,
   SaveJotPayload,
+  ValidationResult,
+  WorkspaceEvent,
 } from "@shared/types";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -96,5 +101,55 @@ export const jotApi = {
       method: "POST",
       body: JSON.stringify({ dataUrl, fileName }),
     });
+  },
+
+  getPlans(): Promise<PlansResponse> {
+    return requestJson<PlansResponse>("/api/plans");
+  },
+
+  initPlanner(): Promise<PlansResponse & { output: string }> {
+    return requestJson("/api/plans/init", { method: "POST" });
+  },
+
+  async createPlan(name: string, sourceJot?: string): Promise<PlanSummary> {
+    const res = await requestJson<{ plan: PlanSummary }>("/api/plans", {
+      method: "POST",
+      body: JSON.stringify({ name, sourceJot }),
+    });
+    return res.plan;
+  },
+
+  validatePlan(name: string): Promise<ValidationResult> {
+    return requestJson<ValidationResult>(`/api/plans/${encodeURIComponent(name)}/validate`, {
+      method: "POST",
+    });
+  },
+
+  async readOpenSpecFile(path: string): Promise<OpenSpecFile> {
+    const res = await requestJson<{ file: OpenSpecFile }>(
+      `/api/openspec/file?path=${encodeURIComponent(path)}`
+    );
+    return res.file;
+  },
+
+  async writeOpenSpecFile(path: string, content: string): Promise<OpenSpecFile> {
+    const res = await requestJson<{ file: OpenSpecFile }>("/api/openspec/file", {
+      method: "PUT",
+      body: JSON.stringify({ path, content }),
+    });
+    return res.file;
+  },
+
+  /** Subscribe to file-watcher events (jots, diagrams, plans changing on disk). */
+  subscribeWorkspaceEvents(onEvent: (events: WorkspaceEvent[]) => void): () => void {
+    const source = new EventSource("/api/events");
+    source.onmessage = (msg) => {
+      try {
+        onEvent(JSON.parse(String(msg.data)) as WorkspaceEvent[]);
+      } catch {
+        // ignore malformed events
+      }
+    };
+    return () => source.close();
   },
 };

@@ -29,6 +29,9 @@ function readJsonConfig(filePath: string): Partial<JotConfig> {
     if (typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port > 0 && parsed.port < 65536) {
       result.port = parsed.port;
     }
+    if (parsed.planner === "openspec" || parsed.planner === "none") {
+      result.planner = parsed.planner;
+    }
     return result;
   } catch {
     return {};
@@ -58,6 +61,9 @@ export function writeSystemConfig(patch: Partial<JotConfig>): Partial<JotConfig>
   if (patch.port !== undefined) {
     next.port = patch.port;
   }
+  if (patch.planner !== undefined) {
+    next.planner = patch.planner;
+  }
   writeJsonConfig(getSystemConfigPath(), next);
   return next;
 }
@@ -74,6 +80,9 @@ export function writeProjectConfig(configPath: string, patch: Partial<JotConfig>
   }
   if (patch.port !== undefined) {
     next.port = patch.port;
+  }
+  if (patch.planner !== undefined) {
+    next.planner = patch.planner;
   }
   writeJsonConfig(configPath, next);
   return next;
@@ -93,6 +102,7 @@ export function resolveEffectiveConfig(projectConfigPath: string): {
     effective: {
       maxWords: project.maxWords ?? system.maxWords ?? DEFAULT_MAX_WORDS,
       port: project.port ?? system.port ?? DEFAULT_PORT,
+      planner: project.planner ?? system.planner ?? "openspec",
     },
     system,
     project,
