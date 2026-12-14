@@ -1,0 +1,53 @@
+# Desktop packaging for jot (npm run dist:desktop). Releases are built by
+# .github/workflows/release.yml when a v* tag is pushed.
+appId: dev.jot.desktop
+productName: Jot
+copyright: Copyright © jot contributors
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - package.json
+  - "!dist/**/*.map"
+  - "!node_modules/**/*.d.ts"
+  - "!node_modules/**/*.map"
+  # The Agent SDK installs a ~300 MB Claude Code binary per libc on Linux; ship glibc only
+  - "!node_modules/@anthropic-ai/claude-agent-sdk-*-musl{,/**/*}"
+
+# The terminal (node-pty), the Claude Agent SDK's native binary and the OpenSpec
+# CLI are all spawned as real files, so keep the app unpacked instead of in asar.
+asar: false
+# node-pty is a N-API module, so the build npm installed already loads in Electron.
+npmRebuild: false
+
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+
+mac:
+  target: [dmg]
+  category: public.app-category.productivity
+  # Ad-hoc signature so Apple Silicon will run it. Not notarized: see README.
+  identity: "-"
+  hardenedRuntime: false
+  extendInfo:
+    NSDocumentsFolderUsageDescription: Jot reads and writes the jots/ folder in your projects.
+    NSDesktopFolderUsageDescription: Jot reads and writes the jots/ folder in your projects.
+
+dmg:
+  title: ${productName} ${version}
+
+win:
+  target: [nsis]
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+
+linux:
+  target: [AppImage, deb]
+  category: Office
+  executableName: jot-desktop
+  synopsis: Short markdown jots, diagrams and OpenSpec plans with Claude
+  maintainer: dillondesilva <dillondesilva@users.noreply.github.com>

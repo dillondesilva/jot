@@ -30,6 +30,9 @@ export function openspecDir(paths: ProjectPaths): string {
 
 /* ---------------- CLI resolution ---------------- */
 
+/** True inside the jot desktop app, where `process.execPath` is Electron, not node. */
+const isElectron = Boolean(process.versions.electron);
+
 export interface OpenSpecCli {
   /** Executable to spawn (`node` when using the bundled package). */
   command: string;
@@ -59,6 +62,34 @@ function findOnPath(name: string): string | null {
 let cachedCli: OpenSpecCli | null | undefined;
 
 /**
+ * Path to the `openspec` bin script of the copy installed as jot's dependency.
+ * The package's `exports` map hides package.json, so resolve its entry point
+ * and walk up to the package root.
+ */
+export function resolveBundledOpenSpecBin(): string | null {
+  try {
+    let dir = path.dirname(require.resolve("@fission-ai/openspec"));
+    for (let i = 0; i < 6; i++) {
+      const pkgJsonPath = path.join(dir, "package.json");
+      if (fs.existsSync(pkgJsonPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8")) as {
+          name?: string;
+          bin?: string | Record<string, string>;
+        };
+        if (pkg.name === "@fission-ai/openspec") {
+          const binRel = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.openspec;
+          return binRel ? path.resolve(dir, binRel) : null;
+        }
+      }
+      dir = path.dirname(dir);
+    }
+  } catch {
+    // not installed
+  }
+  return null;
+}
+
+/**
  * Prefers a globally installed `openspec`, falling back to the copy bundled
  * as a dependency of jot (so `npm i -g jot-cli` brings OpenSpec along).
  */
@@ -69,23 +100,18 @@ export function resolveOpenSpecCli(): OpenSpecCli | null {
     cachedCli = { command: onPath, prefixArgs: [], binDir: null };
     return cachedCli;
   }
-  try {
-    const pkgJsonPath = require.resolve("@fission-ai/openspec/package.json");
-    const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8")) as { bin?: string | Record<string, string> };
-    const binRel = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.openspec;
-    if (binRel) {
-      const binPath = path.resolve(path.dirname(pkgJsonPath), binRel);
-      // node_modules/.bin next to the package, when npm created it
-      const dotBin = path.resolve(path.dirname(pkgJsonPath), "..", "..", ".bin");
-      cachedCli = {
-        command: process.execPath,
-        prefixArgs: [binPath],
-        binDir: fs.existsSync(path.join(dotBin, "openspec")) ? dotBin : null,
-      };
-      return cachedCli;
-    }
-  } catch {
-    // not bundled
+  const binPath = resolveBundledOpenSpecBin();
+  if (binPath) {
+    // node_modules/.bin next to the package, when npm created it
+    const dotBin = path.resolve(path.dirname(binPath), "..", "..", "..", ".bin");
+    cachedCli = {
+      // Under Electron this is the app binary, run in Node mode (see runOpenSpec)
+      command: process.execPath,
+      prefixArgs: [binPath],
+      // npm's .bin shims need a system `node`; the desktop app provides its own shim instead
+      binDir: !isElectron && fs.existsSync(path.join(dotBin, "openspec")) ? dotBin : null,
+    };
+    return cachedCli;
   }
   cachedCli = null;
   return cachedCli;
@@ -108,7 +134,13 @@ export function runOpenSpec(
         cwd,
         timeout: timeoutMs,
         maxBuffer: 8 * 1024 * 1024,
-        env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", CI: "1" },
+        env: {
+          ...process.env,
+          NO_COLOR: "1",
+          FORCE_COLOR: "0",
+          CI: "1",
+          ...(isElectron && cli.command === process.execPath ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+        },
       },
       (err, stdout, stderr) => {
         const code = err && typeof (err as NodeJS.ErrnoException & { code?: unknown }).code === "number"

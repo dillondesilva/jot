@@ -41,3 +41,9 @@
   scrollbar-width: thin;
   scrollbar-color: #3f3f46 transparent;
 }
+
+/* Quiet, thin scrollbars everywhere (Linux/Windows draw chunky ones by default) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #d6d3d1 transparent;
+}

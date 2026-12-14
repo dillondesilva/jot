@@ -1,0 +1,128 @@
+name: Release desktop app
+
+# Push a tag like v0.2.0 to build installers for macOS, Windows and Linux and
+# publish them on a GitHub release. "Run workflow" builds the same installers
+# as downloadable artifacts, and publishes a release too if you give it a tag.
+# Pull requests that touch the desktop setup run the builds without publishing.
+on:
+  push:
+    tags: ["v*"]
+  # Check that every platform still packages when the desktop setup changes
+  pull_request:
+    paths:
+      - "src/desktop/**"
+      - "electron-builder.yml"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.2.0). Leave empty to only build."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon
+            os: macos-latest
+            args: --mac --arm64
+          - name: macOS Intel
+            os: macos-15-intel
+            args: --mac --x64
+          - name: Linux x64
+            os: ubuntu-latest
+            args: --linux --x64
+          - name: Windows x64
+            os: windows-latest
+            args: --win --x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Use the tag as the app version
+        if: env.RELEASE_TAG != ''
+        shell: bash
+        run: npm version "${RELEASE_TAG#v}" --no-git-tag-version --allow-same-version
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build UI and server
+        run: npm run build
+
+      - name: Package installers
+        run: npx electron-builder ${{ matrix.args }} --publish never
+        env:
+          # No Apple/Windows signing certificates yet: macOS builds are ad-hoc signed
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jot-desktop-${{ strategy.job-index }}
+          path: |
+            release/*.dmg
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh artifacts
+          cat > notes.md <<'NOTES'
+          ## Install
+
+          | Platform | File |
+          |---|---|
+          | macOS (Apple Silicon) | `Jot-*-mac-arm64.dmg` |
+          | macOS (Intel) | `Jot-*-mac-x64.dmg` |
+          | Windows | `Jot-*-win-x64.exe` (experimental) |
+          | Linux | `Jot-*-linux-x86_64.AppImage` or `Jot-*-linux-amd64.deb` |
+
+          These builds aren't signed or notarized yet. On macOS, drag Jot to Applications, then run
+          `xattr -dr com.apple.quarantine /Applications/Jot.app` once (or right-click → Open).
+          On Windows, choose "More info → Run anyway" in SmartScreen.
+
+          The Claude chat panel uses your existing Claude Code sign-in.
+          NOTES
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" artifacts/* --repo "$GITHUB_REPOSITORY" \
+              --title "jot $RELEASE_TAG" --notes-file notes.md --generate-notes --target "$GITHUB_SHA"
+          fi

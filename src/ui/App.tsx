@@ -35,6 +35,8 @@ import { TerminalPane, type TerminalPaneHandle } from "@/components/TerminalPane
 import { cn } from "@/lib/utils";
 
 const TERMINAL_STRIP_HEIGHT = 30;
+/** Set when running inside the jot desktop app (`?desktop=darwin|win32|linux`). */
+const DESKTOP_PLATFORM = new URLSearchParams(window.location.search).get("desktop");
 
 function slugifyPlanName(input: string): string {
   return input
@@ -437,6 +439,8 @@ export function App() {
         : "jots / new draft"
       : `openspec / ${view.path.split("/").join(" / ")}`;
 
+  const desktopPlatform = DESKTOP_PLATFORM;
+
   const headerBtn =
     "rounded-md p-1.5 text-stone-400 transition-colors hover:bg-stone-200/60 hover:text-stone-800";
 
@@ -459,7 +463,14 @@ export function App() {
   return (
     <div className="flex h-full flex-col bg-white text-stone-900">
       {/* Top bar: just the pane toggles and where you are */}
-      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-stone-200/70 bg-stone-50 px-2">
+      <header
+        className={cn(
+          "flex h-10 shrink-0 items-center justify-between gap-2 border-b border-stone-200/70 bg-stone-50 px-2",
+          // Desktop app: the bar doubles as the window's title bar
+          desktopPlatform && "select-none [-webkit-app-region:drag] [&_button]:[-webkit-app-region:no-drag]",
+          desktopPlatform === "darwin" && "pl-[78px]"
+        )}
+      >
         <div className="flex min-w-0 items-center gap-1">
           <button
             type="button"
