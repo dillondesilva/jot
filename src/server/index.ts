@@ -30,6 +30,7 @@ import { createWorkspaceWatcher } from "./watcher.js";
 import { spawnShell } from "./pty.js";
 import { AGENT_LABEL, getAgentStatus, inlineWrite } from "./agents.js";
 import { attachChatServer } from "./chat.js";
+import { getSnapshotStatus, initRepo, jotAtVersion, jotHistory, restoreJot, takeSnapshot } from "../core/snapshot.js";
 import {
   type AgentSetting,
   type JotConfigResponse,
@@ -367,6 +368,67 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
       specs: listSpecs(paths),
     };
   };
+
+  /* ---------- git snapshots ---------- */
+
+  const snapError = (res: express.Response, err: unknown, fallback: string) =>
+    res.status(400).json({ error: err instanceof Error ? err.message : fallback });
+
+  app.get("/api/snapshot", async (_req, res) => {
+    try {
+      res.json(await getSnapshotStatus(paths));
+    } catch (err) {
+      snapError(res, err, "Couldn't read git status.");
+    }
+  });
+
+  app.post("/api/snapshot", async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as { push?: unknown; message?: unknown };
+      res.json(
+        await takeSnapshot(paths, {
+          push: body.push === true,
+          message: typeof body.message === "string" ? body.message.slice(0, 200) : undefined,
+        })
+      );
+    } catch (err) {
+      snapError(res, err, "Snapshot failed.");
+    }
+  });
+
+  app.post("/api/snapshot/init", async (_req, res) => {
+    try {
+      res.json(await initRepo(paths));
+    } catch (err) {
+      snapError(res, err, "Couldn't set up git.");
+    }
+  });
+
+  app.get("/api/jots/:slug/history", async (req, res) => {
+    try {
+      res.json(await jotHistory(paths, req.params.slug));
+    } catch (err) {
+      snapError(res, err, "Couldn't read history.");
+    }
+  });
+
+  app.get("/api/jots/:slug/history/:hash", async (req, res) => {
+    try {
+      res.json({ content: await jotAtVersion(paths, req.params.slug, req.params.hash) });
+    } catch (err) {
+      snapError(res, err, "Couldn't read that version.");
+    }
+  });
+
+  app.post("/api/jots/:slug/restore", async (req, res) => {
+    try {
+      const hash = String((req.body ?? {}).hash ?? "");
+      await restoreJot(paths, req.params.slug, hash);
+      res.json({ ok: true });
+    } catch (err) {
+      snapError(res, err, "Couldn't restore that version.");
+    }
+  });
 
   app.get("/api/plans", async (_req, res) => {
     try {

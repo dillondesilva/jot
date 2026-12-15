@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DEFAULT_PORT, type JotConfig } from "../shared/types.js";
+import { writeFileAtomic } from "./safeWrite.js";
 
 export function getSystemConfigPath(): string {
   const xdgConfig = process.env.XDG_CONFIG_HOME;
@@ -34,7 +35,7 @@ function readJsonConfig(filePath: string): Partial<JotConfig> {
 
 function writeJsonConfig(filePath: string, data: Partial<JotConfig>): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+  writeFileAtomic(filePath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
 }
 
 export function readSystemConfig(): Partial<JotConfig> {

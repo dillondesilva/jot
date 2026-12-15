@@ -10,6 +10,9 @@ import type {
   PlanSummary,
   SaveDiagramPayload,
   SaveJotPayload,
+  SnapshotCommit,
+  SnapshotResult,
+  SnapshotStatus,
   ValidationResult,
   WorkspaceEvent,
 } from "@shared/types";
@@ -41,6 +44,33 @@ export const jotApi = {
     return requestJson<JotConfigResponse>("/api/config", {
       method: "PATCH",
       body: JSON.stringify({ ...patch, scope }),
+    });
+  },
+
+  getSnapshotStatus(): Promise<SnapshotStatus> {
+    return requestJson<SnapshotStatus>("/api/snapshot");
+  },
+
+  takeSnapshot(options: { push?: boolean; message?: string } = {}): Promise<SnapshotResult> {
+    return requestJson<SnapshotResult>("/api/snapshot", { method: "POST", body: JSON.stringify(options) });
+  },
+
+  initGit(): Promise<SnapshotStatus> {
+    return requestJson<SnapshotStatus>("/api/snapshot/init", { method: "POST", body: "{}" });
+  },
+
+  jotHistory(slug: string): Promise<SnapshotCommit[]> {
+    return requestJson<SnapshotCommit[]>(`/api/jots/${encodeURIComponent(slug)}/history`);
+  },
+
+  jotVersion(slug: string, hash: string): Promise<{ content: string }> {
+    return requestJson<{ content: string }>(`/api/jots/${encodeURIComponent(slug)}/history/${hash}`);
+  },
+
+  restoreJot(slug: string, hash: string): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/api/jots/${encodeURIComponent(slug)}/restore`, {
+      method: "POST",
+      body: JSON.stringify({ hash }),
     });
   },
 

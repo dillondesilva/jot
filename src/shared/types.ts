@@ -115,6 +115,8 @@ export interface PlanSummary {
   updatedAt: string;
   /** Jot slugs that link to this plan (either direction). */
   sourceJots: string[];
+  /** Spec capabilities this change edits (from its `specs/<capability>/spec.md` deltas). */
+  capabilities: string[];
 }
 
 export interface SpecSummary {
@@ -156,4 +158,44 @@ export interface ValidationResult {
 export interface WorkspaceEvent {
   scope: "jots" | "diagrams" | "assets" | "plans";
   path: string;
+}
+
+/* ---------------- git snapshots ---------------- */
+
+export interface SnapshotChange {
+  /** Path relative to the project, e.g. `jots/api-rate-limiter.md`. */
+  path: string;
+  kind: "added" | "modified" | "deleted";
+}
+
+export interface SnapshotCommit {
+  hash: string;
+  /** ISO date. */
+  date: string;
+  message: string;
+}
+
+export interface SnapshotStatus {
+  /** git is installed. */
+  gitInstalled: boolean;
+  /** The project is inside a git repository. */
+  repo: boolean;
+  branch: string | null;
+  /** A merge, rebase, cherry-pick or revert in progress blocks snapshots. */
+  busy: string | null;
+  /** Unsnapshotted changes in jots/ and openspec/. */
+  changes: SnapshotChange[];
+  last: SnapshotCommit | null;
+  /** The repository has a remote to push to. */
+  canPush: boolean;
+  /** Snapshots not pushed yet (0 when there is no upstream). */
+  ahead: number;
+}
+
+export interface SnapshotResult {
+  commit: SnapshotCommit | null;
+  pushed: boolean;
+  /** Set when the commit worked but the push didn't. */
+  pushError: string | null;
+  status: SnapshotStatus;
 }

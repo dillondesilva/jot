@@ -276,7 +276,7 @@ export function LeftSidebar({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (window.confirm(`Delete jot "${jot.title}"?`)) onDeleteJot(jot.slug);
+                    if (window.confirm(`Move "${jot.title}" to the trash? It will be kept in jots/.trash/.`)) onDeleteJot(jot.slug);
                   }}
                   className="absolute right-1.5 top-1.5 hidden rounded p-0.5 text-stone-400 hover:bg-red-50 hover:text-red-600 group-hover:block"
                   title="Delete jot"
