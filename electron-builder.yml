@@ -22,6 +22,8 @@ files:
 asar: false
 # node-pty is a N-API module, so the build npm installed already loads in Electron.
 npmRebuild: false
+# Make node-pty's spawn-helper executable before packaging (see scripts/fix-node-pty.cjs)
+beforePack: scripts/fix-node-pty.cjs
 
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 

@@ -63,3 +63,87 @@
   border-bottom: 1px dashed #d6d3d1;
   cursor: help;
 }
+
+/* Editor: image and diagram previews under the line that embeds them */
+.jot-cm .cm-jot-preview {
+  position: relative;
+  margin: 0.5rem 0 0.75rem;
+  display: inline-block;
+  max-width: 100%;
+}
+.jot-cm .cm-jot-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 28rem;
+  border-radius: 0.5rem;
+  border: 1px solid #f0efed;
+}
+.jot-cm .cm-jot-preview-broken {
+  display: none;
+}
+.jot-cm .cm-jot-preview-edit {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  border-radius: 0.375rem;
+  background: rgb(255 255 255 / 0.92);
+  padding: 0.2rem 0.5rem;
+  font-size: 12px;
+  font-weight: 500;
+  color: #57534e;
+  box-shadow: 0 0 0 1px #e7e5e4;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+.jot-cm .cm-jot-preview:hover .cm-jot-preview-edit {
+  opacity: 1;
+}
+
+/* Editor: an @jotai request while it runs */
+.jot-cm .cm-jot-ai {
+  margin: 0.25rem 0 0.5rem;
+  border-left: 2px solid #f59e0b;
+  background: #fffbeb;
+  border-radius: 0 0.375rem 0.375rem 0;
+  padding: 0.4rem 0.75rem;
+}
+.jot-cm .cm-jot-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #92400e;
+}
+.jot-cm .cm-jot-ai-label::before {
+  content: "✦ ";
+}
+.jot-cm .cm-jot-ai:not(.cm-jot-ai-error) .cm-jot-ai-label {
+  animation: jot-ai-pulse 1.4s ease-in-out infinite;
+}
+.jot-cm .cm-jot-ai-cancel {
+  border-radius: 0.25rem;
+  padding: 0 0.375rem;
+  color: #b45309;
+}
+.jot-cm .cm-jot-ai-cancel:hover {
+  background: #fef3c7;
+}
+.jot-cm .cm-jot-ai-body {
+  margin-top: 0.25rem;
+  white-space: pre-wrap;
+  font-size: 15px;
+  color: #44403c;
+}
+.jot-cm .cm-jot-ai-error {
+  border-left-color: #ef4444;
+  background: #fef2f2;
+}
+.jot-cm .cm-jot-ai-error .cm-jot-ai-head,
+.jot-cm .cm-jot-ai-error .cm-jot-ai-cancel {
+  color: #b91c1c;
+}
+@keyframes jot-ai-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}

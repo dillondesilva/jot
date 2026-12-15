@@ -229,7 +229,7 @@ program
 
 program
   .command("config [key] [value]")
-  .description("View or update jot system settings (e.g. `jot config planner none`)")
+  .description("View or update jot settings (e.g. `jot config agent opencode`, `jot config planner none`)")
   .option("--system", "Only modify the global system config (~/.config/jot/config.json)")
   .option("--project", "Only modify this project's jots/config.json")
   .action(
@@ -245,6 +245,7 @@ program
         console.log("Effective jot settings:");
         console.log(`  port     : ${cfg.effective.port}`);
         console.log(`  planner  : ${cfg.effective.planner}`);
+        console.log(`  agent    : ${cfg.effective.agent}`);
         console.log(`\nSystem config : ${getSystemConfigPath()}`);
         if (paths) {
           console.log(`Project config: ${paths.configPath}`);
@@ -252,8 +253,8 @@ program
         return;
       }
 
-      if (key !== "port" && key !== "planner") {
-        console.error(`Unknown setting "${key}". Supported settings: port, planner.`);
+      if (key !== "port" && key !== "planner" && key !== "agent") {
+        console.error(`Unknown setting "${key}". Supported settings: port, planner, agent.`);
         process.exit(1);
       }
 
@@ -265,6 +266,18 @@ program
 
       const updateSystem = cmdOpts.system || (!cmdOpts.project);
       const updateProject = Boolean(paths) && (cmdOpts.project || !cmdOpts.system);
+
+      if (key === "agent") {
+        if (value !== "auto" && value !== "claude" && value !== "opencode") {
+          console.error('agent must be "auto", "claude" or "opencode".');
+          process.exit(1);
+        }
+        // Which agent you use is personal: saved to your system config unless --project is given
+        if (!cmdOpts.project) writeSystemConfig({ agent: value });
+        else if (paths) writeProjectConfig(paths.configPath, { agent: value });
+        console.log(`Updated agent = ${value}`);
+        return;
+      }
 
       if (key === "planner") {
         if (value !== "openspec" && value !== "none") {

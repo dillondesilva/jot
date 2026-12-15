@@ -437,7 +437,9 @@ export function withPlanLinks(jots: JotSummary[], plans: PlanSummary[]): JotSumm
 /* ---------------- mutations via the CLI ---------------- */
 
 export async function initOpenSpec(paths: ProjectPaths): Promise<string> {
-  const res = await runOpenSpec(["init", "--tools", "claude", "--no-animation", paths.projectRoot], paths.projectRoot, 120_000);
+  // Set up OpenSpec's workflows for OpenCode too when it's installed
+  const tools = findOnPathSimple("opencode") ? "claude,opencode" : "claude";
+  const res = await runOpenSpec(["init", "--tools", tools, "--no-animation", paths.projectRoot], paths.projectRoot, 120_000);
   const output = `${res.stdout}\n${res.stderr}`.trim();
   if (res.code !== 0 || !fs.existsSync(openspecDir(paths))) {
     throw new Error(output || "openspec init failed.");
@@ -528,4 +530,14 @@ export async function validatePlan(paths: ProjectPaths, name: string): Promise<V
     // fall through to raw output
   }
   return { ok: res.code === 0, output: `${res.stdout}\n${res.stderr}`.trim() };
+}
+
+function findOnPathSimple(command: string): boolean {
+  const exts = process.platform === "win32" ? [".exe", ".cmd", ""] : [""];
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    for (const ext of exts) {
+      if (dir && fs.existsSync(path.join(dir, command + ext))) return true;
+    }
+  }
+  return false;
 }

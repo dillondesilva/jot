@@ -1,6 +1,6 @@
 {
   "name": "jot-cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Minimal markdown jots with Excalidraw diagrams, equations, images, and a side-by-side Claude Code terminal",
   "type": "module",
   "main": "dist/server/desktop/main.js",
@@ -8,7 +8,8 @@
     "jot": "./dist/server/cli/index.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "scripts/fix-node-pty.cjs"
   ],
   "scripts": {
     "dev": "concurrently \"tsx watch src/cli/index.ts open --no-open --port 4722\" \"vite --port 4721\"",
@@ -21,7 +22,8 @@
     "jot": "node dist/server/cli/index.js",
     "desktop": "npm run build && electron .",
     "desktop:dev": "npm run build:server && electron .",
-    "dist:desktop": "npm run build && electron-builder --publish never"
+    "dist:desktop": "npm run build && electron-builder --publish never",
+    "postinstall": "node scripts/fix-node-pty.cjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.346",
@@ -33,7 +35,14 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
     "@excalidraw/excalidraw": "^0.18.0",
+    "@lezer/highlight": "^1.2.5",
     "@radix-ui/react-dialog": "^1.1.2",
     "@radix-ui/react-popover": "^1.1.2",
     "@radix-ui/react-slot": "^1.1.0",

@@ -4,10 +4,14 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import { query, type CanUseTool, type PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { ChatClientMessage, ChatContext, ChatServerMessage } from "../shared/chat.js";
+import type { AgentKind } from "../shared/types.js";
+import { openCodeErrorMessage, runOpenCode } from "./agents.js";
 
 export interface ChatServerOptions {
   projectRoot: string;
   isLocalOrigin: (origin: string | undefined) => boolean;
+  /** Which agent answers: read for every message, so a settings change applies to the next one. */
+  getAgent: () => AgentKind;
 }
 
 /** Appended to Claude Code's own system prompt so the agent knows where it is running. */
@@ -88,7 +92,67 @@ export function attachChatServer(options: ChatServerOptions) {
       pendingPermissions.clear();
     };
 
+    /** OpenCode turn: `opencode run --format json`. It can't stop to ask, so Ask mode is read-only. */
+    const runOpenCodeTurn = async (msg: Extract<ChatClientMessage, { type: "send" }>) => {
+      const turnId = msg.turnId;
+      const abort = new AbortController();
+      turn = { id: turnId, abort };
+      // OpenCode session ids start with "ses_"; anything else came from Claude Code before a switch
+      let sessionId = msg.sessionId?.startsWith("ses_") ? msg.sessionId : null;
+      let sawText = false;
+      let failure: string | null = null;
+      try {
+        await runOpenCode({
+          cwd: options.projectRoot,
+          prompt: `${JOT_SYSTEM_APPEND}\n\n${
+            msg.mode === "ask"
+              ? "You're in Ask mode: you can read files but not change them or run commands. If a change is needed, describe it and suggest switching to Auto-edit."
+              : "You're in Auto-edit mode: you can edit files, but not run shell commands."
+          }\n\n${buildPrompt(msg.text, msg.context)}`,
+          sessionId,
+          permission: { edit: msg.mode === "auto-edit" ? "allow" : "deny", bash: "deny" },
+          signal: abort.signal,
+          onEvent: (event) => {
+            if (event.sessionID && event.sessionID !== sessionId) {
+              sessionId = event.sessionID;
+              send({ type: "session", turnId, sessionId, model: "OpenCode" });
+            }
+            if (event.type === "text" && event.part?.text) {
+              send({ type: "text-delta", turnId, text: (sawText ? "\n\n" : "") + event.part.text });
+              sawText = true;
+            } else if (event.type === "tool_use" && event.part) {
+              const id = event.part.callID ?? event.part.id ?? crypto.randomUUID();
+              const input = event.part.state?.input ?? {};
+              const summary =
+                event.part.state?.title ||
+                (typeof input.filePath === "string" ? input.filePath : "") ||
+                (typeof input.command === "string" ? input.command : "") ||
+                (typeof input.pattern === "string" ? input.pattern : "");
+              send({ type: "tool", turnId, toolUseId: id, name: event.part.tool ?? "tool", summary });
+              send({ type: "tool-done", turnId, toolUseId: id, isError: event.part.state?.status === "error" });
+            } else if (event.type === "error") {
+              failure = openCodeErrorMessage(event);
+            }
+          },
+        });
+        if (abort.signal.aborted) send({ type: "done", turnId, isError: false, interrupted: true });
+        else if (failure) send({ type: "error", turnId, message: `OpenCode: ${failure}` });
+        else send({ type: "done", turnId, sessionId: sessionId ?? undefined, isError: false });
+      } catch (err) {
+        if (abort.signal.aborted) send({ type: "done", turnId, isError: false, interrupted: true });
+        else
+          send({
+            type: "error",
+            turnId,
+            message: failure ? `OpenCode: ${failure}` : err instanceof Error ? err.message : String(err),
+          });
+      } finally {
+        if (turn?.id === turnId) turn = null;
+      }
+    };
+
     const runTurn = async (msg: Extract<ChatClientMessage, { type: "send" }>) => {
+      if (options.getAgent() === "opencode") return runOpenCodeTurn(msg);
       const turnId = msg.turnId;
       const abort = new AbortController();
       turn = { id: turnId, abort };
@@ -109,7 +173,7 @@ export function attachChatServer(options: ChatServerOptions) {
           prompt: buildPrompt(msg.text, msg.context),
           options: {
             cwd: options.projectRoot,
-            resume: msg.sessionId ?? undefined,
+            resume: msg.sessionId && !msg.sessionId.startsWith("ses_") ? msg.sessionId : undefined,
             includePartialMessages: true,
             settingSources: ["user", "project", "local"],
             systemPrompt: { type: "preset", preset: "claude_code", append: JOT_SYSTEM_APPEND },
@@ -187,7 +251,7 @@ export function attachChatServer(options: ChatServerOptions) {
       }
       if (msg.type === "send" && typeof msg.text === "string" && typeof msg.turnId === "string") {
         if (turn) {
-          send({ type: "error", turnId: msg.turnId, message: "Claude is still answering. Stop it first." });
+          send({ type: "error", turnId: msg.turnId, message: "Still answering. Stop it first." });
           return;
         }
         void runTurn(msg);
