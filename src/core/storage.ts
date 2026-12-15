@@ -15,6 +15,7 @@ import type {
   SaveJotPayload,
 } from "../shared/types.js";
 import type { ProjectPaths } from "./project.js";
+import { writeFileAtomic } from "./safeWrite.js";
 
 const SLUG_REGEX = /^[a-z0-9][a-z0-9-_]{0,79}$/;
 const SAFE_FILENAME_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
@@ -273,7 +274,7 @@ export class JotStorage {
     if (!doc || doc.plans.includes(planName)) return;
     const { extra } = this.readFrontmatterExtras(validSlug);
     const filePath = resolveSafeChild(this.paths.jotsDir, `${validSlug}.md`);
-    fs.writeFileSync(
+    writeFileAtomic(
       filePath,
       serializeJotMarkdown({
         title: doc.title,
@@ -323,7 +324,7 @@ export class JotStorage {
       plans: extras.plans,
       extraFrontmatter: extras.extra,
     });
-    fs.writeFileSync(filePath, content, "utf8");
+    writeFileAtomic(filePath, content, "utf8");
 
     return {
       slug,
@@ -346,7 +347,11 @@ export class JotStorage {
     if (!fs.existsSync(filePath)) {
       return false;
     }
-    fs.unlinkSync(filePath);
+    // Deleted jots go to jots/.trash/ rather than disappearing, so they can be recovered
+    const trashDir = path.join(this.paths.jotsDir, ".trash");
+    fs.mkdirSync(trashDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    fs.renameSync(filePath, path.join(trashDir, `${validSlug}--${stamp}.md`));
     return true;
   }
 
@@ -422,9 +427,9 @@ export class JotStorage {
     const jsonFile = resolveSafeChild(this.paths.diagramsDir, `${name}.excalidraw`);
     const svgFile = resolveSafeChild(this.paths.diagramsDir, `${name}.svg`);
 
-    fs.writeFileSync(jsonFile, payload.sceneJson, "utf8");
+    writeFileAtomic(jsonFile, payload.sceneJson, "utf8");
     if (payload.svg && payload.svg.trim().startsWith("<svg")) {
-      fs.writeFileSync(svgFile, payload.svg, "utf8");
+      writeFileAtomic(svgFile, payload.svg, "utf8");
     }
 
     return {
@@ -464,7 +469,7 @@ export class JotStorage {
     const fileName = `${stemBase}-${rand}${ext}`;
     const targetPath = resolveSafeChild(this.paths.assetsDir, fileName);
 
-    fs.writeFileSync(targetPath, buffer);
+    writeFileAtomic(targetPath, buffer);
 
     return {
       fileName,

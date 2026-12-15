@@ -14,6 +14,8 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { autocompletion, completionKeymap, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { tags } from "@lezer/highlight";
 import type { JotSummary } from "@shared/types";
+import { mathPreview } from "./mathPreview";
+import "katex/dist/katex.min.css";
 
 /** Where an @jotai request sits in the document while it runs. */
 export interface AiRequest {
@@ -388,6 +390,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           autocompletion({ override: [jotCompletions], icons: false, activateOnTyping: true }),
           keymap.of([{ key: "Enter", run: startAi }]),
           keymap.of([...completionKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
+          mathPreview,
           previewField({ resolveImage, onEditDiagram: (n) => latest.current.onEditDiagram(n), version: imageVersion }),
           ai,
           EditorView.contentAttributes.of({ spellcheck: "true", "aria-label": "Jot body" }),

@@ -12,6 +12,7 @@ import type {
   ValidationResult,
 } from "../shared/types.js";
 import type { ProjectPaths } from "./project.js";
+import { writeFileAtomic } from "./safeWrite.js";
 
 const require = createRequire(import.meta.url);
 
@@ -241,7 +242,7 @@ export function writeOpenSpecFile(paths: ProjectPaths, relPath: string, content:
     throw new Error("File is too large (2 MB max).");
   }
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, content, "utf8");
+  writeFileAtomic(target, content, "utf8");
   return readOpenSpecFile(paths, relPath);
 }
 
@@ -368,6 +369,9 @@ function readChange(
     tasksDone: tasks.done,
     tasksTotal: tasks.total,
     artifacts,
+    capabilities: specFiles
+      .filter((f) => f.endsWith("/spec.md"))
+      .map((f) => f.slice("specs/".length, -"/spec.md".length)),
     updatedAt: new Date(updatedAt).toISOString(),
     sourceJots: [...sourceJots],
   };
@@ -507,9 +511,9 @@ export async function createPlan(
   fs.mkdirSync(dir, { recursive: true });
 
   const proposalPath = path.join(dir, "proposal.md");
-  if (!fs.existsSync(proposalPath)) fs.writeFileSync(proposalPath, proposalStub(name, sourceJot), "utf8");
+  if (!fs.existsSync(proposalPath)) writeFileAtomic(proposalPath, proposalStub(name, sourceJot), "utf8");
   const tasksPath = path.join(dir, "tasks.md");
-  if (!fs.existsSync(tasksPath)) fs.writeFileSync(tasksPath, TASKS_STUB, "utf8");
+  if (!fs.existsSync(tasksPath)) writeFileAtomic(tasksPath, TASKS_STUB, "utf8");
 }
 
 export async function validatePlan(paths: ProjectPaths, name: string): Promise<ValidationResult> {

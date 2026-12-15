@@ -33,6 +33,7 @@ import { ChatPanel, type ChatSurfaceContext } from "@/components/ChatPanel";
 import type { ChatContext } from "@shared/chat";
 import { ExcalidrawModal } from "@/components/ExcalidrawModal";
 import { SettingsDialog } from "@/components/SettingsDialog";
+import { SnapshotButton } from "@/components/SnapshotButton";
 import { TerminalPane, type TerminalPaneHandle } from "@/components/TerminalPane";
 import { cn } from "@/lib/utils";
 
@@ -75,6 +76,8 @@ export function App() {
     name: null,
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Bumped after a snapshot so the jot history list reloads. */
+  const [historyToken, setHistoryToken] = useState(0);
   const [newPlanOpen, setNewPlanOpen] = useState(false);
   const [newPlanName, setNewPlanName] = useState("");
   const [newPlanError, setNewPlanError] = useState<string | null>(null);
@@ -520,6 +523,7 @@ export function App() {
           >
             <TerminalIcon className="h-4 w-4" />
           </button>
+          <SnapshotButton className={headerBtn} onSnapshot={() => setHistoryToken((n) => n + 1)} />
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -615,6 +619,11 @@ export function App() {
                 }}
                 onSave={handleSave}
                 onAttachToTerminal={handleAttachToTerminal}
+                historyToken={historyToken}
+                onRestored={() => {
+                  if (activeSlug) void loadJot(activeSlug);
+                  setHistoryToken((n) => n + 1);
+                }}
                 onPlan={plannerReady ? handlePlanJot : undefined}
                 onNewDiagram={() => setDiagramModal({ open: true, name: null })}
                 onEditDiagram={(name) => setDiagramModal({ open: true, name })}
@@ -647,6 +656,23 @@ export function App() {
                     : []
                 }
                 onOpenJot={openJot}
+                shapedBy={
+                  view.kind === "spec"
+                    ? plans
+                        .filter((p) => p.capabilities.includes(view.name))
+                        .sort((a, b) => (b.archivedAt ?? "9999").localeCompare(a.archivedAt ?? "9999"))
+                        .map((p) => ({
+                          plan: p,
+                          jots: jots
+                            .filter((j) => p.sourceJots.includes(j.slug) || j.plans.includes(p.name))
+                            .map((j) => ({ slug: j.slug, title: j.title || j.slug })),
+                        }))
+                    : undefined
+                }
+                onOpenPlan={(id) => {
+                  const plan = plans.find((p) => p.id === id);
+                  if (plan) openPlan(plan);
+                }}
                 onApply={(name) => runInTerminal(`/openspec-apply-change ${name}`)}
                 onArchive={(name) => runInTerminal(`/openspec-archive-change ${name}`)}
               />

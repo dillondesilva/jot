@@ -32,7 +32,7 @@ Panel sizes and open/closed state are remembered per browser. Files changed on d
 
 ### Writing
 
-The editor is plain markdown with live previews: images and Excalidraw diagrams show underneath the line that embeds them while you type, with an **Edit diagram** button. Long titles wrap. Existing jots autosave about a second after you stop typing.
+The editor is plain markdown with live previews: images and Excalidraw diagrams show underneath the line that embeds them while you type, with an **Edit diagram** button. **Equations render as you write**, as in Obsidian: inline `$…$` and `$$…$$` blocks show the rendered equation, and clicking one (or moving the cursor into it) shows the LaTeX to edit. Long titles wrap. Existing jots autosave about a second after you stop typing.
 
 **Diagrams autosave too.** While you draw, jot saves the diagram a moment after each change (the dialog shows *Saving… / Saved*), so closing the window or the app doesn't lose your work. A local backup is kept as well; if a save ever fails, the next time you open the diagram it offers to restore it.
 
@@ -40,9 +40,22 @@ The editor is plain markdown with live previews: images and Excalidraw diagrams 
 
 **@jotai.** On a new line type `@jotai` and what you want, for example `@jotai list the three biggest risks`, then press Enter. The line turns into an *AI thinking…* block, then the answer streams in and lands in the document at that spot. Click **Stop** to cancel. @jotai only writes text into the jot: it can't edit files or run commands.
 
+![Equations rendered while editing](docs/screenshots/16-equation-preview.png)
+
 ![A diagram preview while editing, with a long title wrapping](docs/screenshots/12-editor-preview.png)
 
 ![@jotai thinking inside a jot](docs/screenshots/13-jotai-thinking.png)
+
+### Keeping your jots safe
+
+Jots are plain markdown files in your project's `jots/` folder, so they're never locked inside jot. On top of that:
+
+- **Safe saves.** jot writes each file to a temporary copy and swaps it in, so a crash mid-save can't leave a half-written jot.
+- **Trash.** Deleting a jot moves it to `jots/.trash/` instead of removing it.
+- **Snapshots.** The snapshot button in the top bar (a dot means there are changes) commits `jots/` and `openspec/` to your project's git repository, and nothing else: code changes you're in the middle of, staged or not, are left alone. Add an optional note, or choose **Snapshot & push** when the repository has a remote. If the project isn't a git repo yet, the button offers to set one up.
+- **History.** The history button on a jot lists its snapshots. Open one to read it and **Restore this version**. Your current version is snapshotted first, so a restore can be undone.
+
+![The snapshot button](docs/screenshots/17-snapshots.png)
 
 ### Linking jots
 
@@ -68,6 +81,10 @@ Click **Plan this →** on a jot. jot runs `/jot-plan <slug>` in the terminal, a
 The status shows next to the plan in the sidebar, at the top of the plan, on the jot it came from (in the sidebar and at the foot of the page) and in `jot list`. Archived plans stay linked to their jot, with the date they shipped.
 
 ![A jot with one plan in progress and one shipped](docs/screenshots/11-plan-tracking.png)
+
+**From jot to spec.** Specs (`openspec/specs/`) describe how the system works now; plans are the changes that get it there, and OpenSpec merges a plan's spec edits into the specs when it's archived. jot shows the whole chain: each plan at the foot of a jot names the spec it changes, and each spec shows **Shaped by**, listing the plans that changed it and the jots they came from.
+
+![A spec showing the plan and jot that shaped it](docs/screenshots/18-spec-shaped-by.png)
 
 **Plans are records.** A plan captures what was decided, so it opens read-only. **Apply** and **Archive** run the OpenSpec skills in the terminal, and Claude ticks tasks as it goes. To fix a typo or tick a task by hand, click the lock to unlock it (autosave is on while unlocked). Archived plans can't be edited at all. For a change of direction, write a new jot and plan that instead; the chat's *Write a follow-up jot* action helps.
 

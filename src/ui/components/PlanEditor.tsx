@@ -33,6 +33,9 @@ interface PlanEditorProps {
   /** Jots this change was planned from. */
   sourceJots: { slug: string; title: string }[];
   onOpenJot?: (slug: string) => void;
+  /** For a spec: the plans that changed it, newest first, with the jots behind them. */
+  shapedBy?: { plan: PlanSummary; jots: { slug: string; title: string }[] }[];
+  onOpenPlan?: (id: string) => void;
   onApply?: (name: string) => void;
   onArchive?: (name: string) => void;
 }
@@ -70,6 +73,8 @@ export function PlanEditor({
   onSaved,
   sourceJots,
   onOpenJot,
+  shapedBy,
+  onOpenPlan,
   onApply,
   onArchive,
 }: PlanEditorProps) {
@@ -318,6 +323,37 @@ export function PlanEditor({
                   {j.title}
                 </button>
               ))}
+            </div>
+          )}
+
+          {kind === "spec" && shapedBy && shapedBy.length > 0 && (
+            <div className="mb-5 rounded-lg bg-stone-50 px-3 py-2 text-xs text-stone-500">
+              <div className="mb-1 font-medium text-stone-600">Shaped by</div>
+              <ul className="space-y-1">
+                {shapedBy.map(({ plan: p, jots: from }) => (
+                  <li key={p.id} className="flex flex-wrap items-center gap-x-1">
+                    <button
+                      type="button"
+                      onClick={() => onOpenPlan?.(p.id)}
+                      className="font-medium text-stone-700 underline decoration-stone-300 underline-offset-2 hover:text-stone-900"
+                    >
+                      {p.title}
+                    </button>
+                    <span>{p.status === "archived" ? `shipped ${p.archivedAt ?? ""}` : "(not shipped yet)"}</span>
+                    {from.length > 0 && <span>· from</span>}
+                    {from.map((j) => (
+                      <button
+                        key={j.slug}
+                        type="button"
+                        onClick={() => onOpenJot?.(j.slug)}
+                        className="text-amber-800 underline decoration-amber-300 underline-offset-2 hover:text-amber-950"
+                      >
+                        {j.title}
+                      </button>
+                    ))}
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 

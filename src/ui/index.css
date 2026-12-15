@@ -147,3 +147,35 @@
     opacity: 0.45;
   }
 }
+
+/* Editor: live equation previews */
+.jot-cm .cm-jot-math-block {
+  margin: 0.25rem 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: #fafaf9;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.jot-cm .cm-jot-math-block .katex-display {
+  margin: 0;
+}
+.jot-cm .cm-jot-math-inline {
+  cursor: text;
+  padding: 0 0.1rem;
+  border-radius: 0.25rem;
+}
+.jot-cm .cm-jot-math-inline:hover {
+  background: #f5f5f4;
+}
+.jot-cm .cm-jot-math-error {
+  color: #b91c1c;
+  font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.jot-cm .cm-jot-math-folded {
+  cursor: text;
+}
+.jot-cm .cm-jot-math-folded:hover {
+  box-shadow: 0 0 0 1px #e7e5e4;
+}

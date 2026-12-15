@@ -32,6 +32,7 @@ import type { JotSummary, PlanSummary } from "@shared/types";
 import { PlanStatusPill } from "@/components/LeftSidebar";
 import { MarkdownEditor, type AiCallbacks, type AiRequest, type MarkdownEditorHandle } from "@/components/MarkdownEditor";
 import { EquationPopover } from "@/components/EquationPopover";
+import { JotHistory } from "@/components/JotHistory";
 import { jotApi } from "@/lib/api";
 
 interface JotEditorProps {
@@ -46,6 +47,10 @@ interface JotEditorProps {
   onBodyChange: (body: string) => void;
   onSave: () => Promise<string | null>;
   onAttachToTerminal: () => Promise<void>;
+  /** Bumped after a snapshot so the history list reloads. */
+  historyToken?: number;
+  /** Reloads the jot from disk after a restore. */
+  onRestored?: () => void;
   /** Hand the jot to OpenSpec (`/jot-plan`). Hidden when no planner is set up. */
   onPlan?: () => Promise<void>;
   /** Open the Excalidraw modal (owned by the workspace) for a new or existing diagram. */
@@ -103,6 +108,8 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
   onBodyChange,
   onSave,
   onAttachToTerminal,
+  historyToken = 0,
+  onRestored,
   onPlan,
   onNewDiagram,
   onEditDiagram,
@@ -333,6 +340,21 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
           >
             {mode === "write" ? <BookOpen className="h-4 w-4" /> : <PenLine className="h-4 w-4" />}
           </button>
+          {slug && onRestored && (
+            <JotHistory
+              slug={slug}
+              reloadToken={historyToken}
+              className={iconBtn}
+              onRestored={onRestored}
+              beforeRestore={
+                isDirty
+                  ? async () => {
+                      await onSave();
+                    }
+                  : undefined
+              }
+            />
+          )}
           <button
             type="button"
             className={iconBtn}
@@ -492,7 +514,15 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
                       className="flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-stone-50"
                     >
                       <ClipboardList className="h-3.5 w-3.5 shrink-0 text-stone-400" />
-                      <span className="min-w-0 flex-1 truncate text-sm text-stone-800">{p.title}</span>
+                      <span className="min-w-0 flex-1 truncate text-sm text-stone-800">
+                        {p.title}
+                        {p.capabilities.length > 0 && (
+                          <span className="ml-2 text-xs text-stone-400">
+                            {p.status === "archived" ? "updated spec " : "changes spec "}
+                            {p.capabilities.join(", ")}
+                          </span>
+                        )}
+                      </span>
                       <PlanStatusPill status={p.status} />
                       <span className="w-28 shrink-0 text-right font-mono text-[10px] text-stone-400">
                         {p.status === "archived"
