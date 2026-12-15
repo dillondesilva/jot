@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { WebSocketServer, type WebSocket } from "ws";
-import * as pty from "node-pty";
+import type * as pty from "node-pty";
 import type { ProjectPaths } from "../core/project.js";
 import {
   resolveEffectiveConfig,
@@ -27,8 +27,11 @@ import {
   writeOpenSpecFile,
 } from "../core/openspec.js";
 import { createWorkspaceWatcher } from "./watcher.js";
+import { spawnShell } from "./pty.js";
+import { AGENT_LABEL, getAgentStatus, inlineWrite } from "./agents.js";
 import { attachChatServer } from "./chat.js";
 import {
+  type AgentSetting,
   type JotConfigResponse,
   type PlansResponse,
   type SaveDiagramPayload,
@@ -61,18 +64,6 @@ function isLocalOrigin(origin: string | undefined): boolean {
   } catch {
     return false;
   }
-}
-
-function resolveShell(): string {
-  if (process.platform === "win32") {
-    return "powershell.exe";
-  }
-  const envShell = process.env.SHELL;
-  if (envShell && fs.existsSync(envShell)) {
-    return envShell;
-  }
-  if (fs.existsSync("/bin/bash")) return "/bin/bash";
-  return "/bin/sh";
 }
 
 /** Quote a string for the terminal's shell (POSIX, or PowerShell on Windows). */
@@ -130,12 +121,64 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     res.json(payload);
   });
 
+  const activeAgent = () => getAgentStatus(resolveEffectiveConfig(paths.configPath).effective.agent).active;
+
+  app.get("/api/agents", (_req, res) => {
+    res.json(getAgentStatus(resolveEffectiveConfig(paths.configPath).effective.agent));
+  });
+
+  // @jotai: write at the cursor. Streams newline-delimited JSON: {type:"text"|"done"|"error"}
+  app.post("/api/ai/inline", (req, res) => {
+    const body = req.body as { prompt?: unknown; before?: unknown; after?: unknown; title?: unknown };
+    if (typeof body.prompt !== "string" || !body.prompt.trim()) {
+      res.status(400).json({ error: "prompt is required." });
+      return;
+    }
+    const abort = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) abort.abort();
+    });
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache");
+    res.flushHeaders();
+    const write = (msg: Record<string, unknown>) => {
+      if (!res.writableEnded) res.write(`${JSON.stringify(msg)}\n`);
+    };
+    const agent = activeAgent();
+    void inlineWrite(
+      agent,
+      paths.projectRoot,
+      {
+        prompt: body.prompt.trim().slice(0, 4000),
+        before: typeof body.before === "string" ? body.before : "",
+        after: typeof body.after === "string" ? body.after : "",
+        title: typeof body.title === "string" ? body.title : undefined,
+      },
+      abort.signal,
+      (text) => write({ type: "text", text })
+    )
+      .then((text) => write({ type: "done", text }))
+      .catch((err: unknown) => {
+        if (abort.signal.aborted) return;
+        write({ type: "error", message: `${AGENT_LABEL[agent]}: ${err instanceof Error ? err.message : String(err)}` });
+      })
+      .finally(() => res.end());
+  });
+
   app.patch("/api/config", (req, res) => {
     const body = req.body as {
       planner?: unknown;
+      agent?: unknown;
       scope?: "project" | "system" | "both";
     };
-    const patch: { planner?: "openspec" | "none" } = {};
+    const patch: { planner?: "openspec" | "none"; agent?: AgentSetting } = {};
+    if (body.agent !== undefined) {
+      if (body.agent !== "auto" && body.agent !== "claude" && body.agent !== "opencode") {
+        res.status(400).json({ error: 'agent must be "auto", "claude" or "opencode".' });
+        return;
+      }
+      patch.agent = body.agent;
+    }
     if (body.planner !== undefined) {
       if (body.planner !== "openspec" && body.planner !== "none") {
         res.status(400).json({ error: 'planner must be "openspec" or "none".' });
@@ -253,6 +296,7 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         name: typeof payload.name === "string" ? payload.name : undefined,
         sceneJson: payload.sceneJson,
         svg: typeof payload.svg === "string" ? payload.svg : "",
+        create: payload.create === true,
       });
       res.json(result);
     } catch (err) {
@@ -436,7 +480,7 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
   const wss = new WebSocketServer({ noServer: true });
   const activePtys = new Set<pty.IPty>();
 
-  const chat = attachChatServer({ projectRoot: paths.projectRoot, isLocalOrigin });
+  const chat = attachChatServer({ projectRoot: paths.projectRoot, isLocalOrigin, getAgent: activeAgent });
 
   server.on("upgrade", (req, socket, head) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -459,7 +503,6 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
   });
 
   wss.on("connection", (ws: WebSocket) => {
-    const shell = resolveShell();
     const cleanEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
       if (typeof v === "string") {
@@ -481,19 +524,30 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     delete cleanEnv.JOT_TERMINAL_EXTRA_PATH;
 
     let term: pty.IPty;
+    let shell: string;
     try {
-      term = pty.spawn(shell, [], {
+      const started = spawnShell({
         name: "xterm-256color",
         cols: 80,
         rows: 24,
         cwd: paths.projectRoot,
         env: cleanEnv,
       });
+      term = started.term;
+      shell = started.shell;
+      if (started.fallbackFrom) {
+        ws.send(
+          JSON.stringify({
+            type: "output",
+            data: `\x1b[2m(${started.fallbackFrom} wouldn't start, so this terminal is using ${started.shell})\x1b[0m\r\n`,
+          })
+        );
+      }
     } catch (err) {
       ws.send(
         JSON.stringify({
           type: "output",
-          data: `\r\nFailed to start terminal shell (${shell}): ${err instanceof Error ? err.message : String(err)}\r\n`,
+          data: `\r\nFailed to start a terminal shell. ${err instanceof Error ? err.message : String(err)}\r\n`,
         })
       );
       ws.close();
@@ -526,14 +580,16 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         if (msg.type === "input" && typeof msg.data === "string") {
           term.write(msg.data);
         } else if (msg.type === "claude-command" && typeof msg.data === "string" && msg.data.startsWith("/")) {
-          // If the shell itself is in the foreground, start Claude Code with the
-          // command as its first prompt; otherwise type into the running claude.
+          // If the shell itself is in the foreground, start the agent (Claude Code or
+          // OpenCode) with the command as its first prompt; otherwise type into it.
           const foreground = path.basename(term.process || "").toLowerCase();
           const shellName = path.basename(shell).toLowerCase();
           const atShellPrompt =
             foreground === shellName ||
             ["bash", "zsh", "sh", "fish", "dash", "powershell.exe", "pwsh.exe", "cmd.exe"].includes(foreground);
-          term.write(atShellPrompt ? `claude ${shellQuote(msg.data)}\r` : `${msg.data}\r`);
+          const launch =
+            activeAgent() === "opencode" ? `opencode --prompt ${shellQuote(msg.data)}` : `claude ${shellQuote(msg.data)}`;
+          term.write(atShellPrompt ? `${launch}\r` : `${msg.data}\r`);
         } else if (
           msg.type === "resize" &&
           typeof msg.cols === "number" &&

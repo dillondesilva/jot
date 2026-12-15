@@ -1,6 +1,6 @@
 # jot
 
-A combined CLI and minimal web studio for writing short technical markdown notes (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with a minimisable live terminal, a Claude chat panel, and the `/jot-attach` and `/jot-plan` Claude Code skills.
+A combined CLI and minimal web studio for writing short technical markdown notes (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with a minimisable live terminal, an AI chat panel and `@jotai` (Claude Code or OpenCode), and the `/jot-attach` and `/jot-plan` agent skills.
 
 ![jot studio: jots and plans on the left, the jot in the centre, diagrams on the right](docs/screenshots/01-three-pane.png)
 
@@ -25,9 +25,24 @@ Keyboard shortcuts (`Mod` is ⌘ on macOS, Ctrl elsewhere):
 | `Mod+Shift+L` | Open chat |
 | `Mod+E` | Switch between editing and reading view |
 | `[[` | Link another jot (autocomplete) |
+| `@jotai …` + Enter | Ask AI to write into the jot at that spot |
 | `Mod+S` | Create a new jot (existing jots and plan files autosave) |
 
 Panel sizes and open/closed state are remembered per browser. Files changed on disk (by Claude, OpenSpec or your editor) refresh live.
+
+### Writing
+
+The editor is plain markdown with live previews: images and Excalidraw diagrams show underneath the line that embeds them while you type, with an **Edit diagram** button. Long titles wrap. Existing jots autosave about a second after you stop typing.
+
+**Diagrams autosave too.** While you draw, jot saves the diagram a moment after each change (the dialog shows *Saving… / Saved*), so closing the window or the app doesn't lose your work. A local backup is kept as well; if a save ever fails, the next time you open the diagram it offers to restore it.
+
+![The diagram editor showing Saved](docs/screenshots/14-diagram-autosave.png)
+
+**@jotai.** On a new line type `@jotai` and what you want, for example `@jotai list the three biggest risks`, then press Enter. The line turns into an *AI thinking…* block, then the answer streams in and lands in the document at that spot. Click **Stop** to cancel. @jotai only writes text into the jot: it can't edit files or run commands.
+
+![A diagram preview while editing, with a long title wrapping](docs/screenshots/12-editor-preview.png)
+
+![@jotai thinking inside a jot](docs/screenshots/13-jotai-thinking.png)
 
 ### Linking jots
 
@@ -60,7 +75,7 @@ The status shows next to the plan in the sidebar, at the top of the plan, on the
 
 ### Chat
 
-The **Chat** tab is Claude Code running in your project through the Claude Agent SDK, so it sees the same skills, `CLAUDE.md` and OpenSpec setup. The open jot or plan, your selection and its diagrams are attached as context chips, with quick actions such as *Tighten this jot*, *Poke holes*, *Plan this jot* and *What's next?*.
+The **Chat** tab is Claude Code (or OpenCode, see below) running in your project, so it sees the same skills, `CLAUDE.md` and OpenSpec setup. The open jot or plan, your selection and its diagrams are attached as context chips, with quick actions such as *Tighten this jot*, *Poke holes*, *Plan this jot* and *What's next?*.
 
 - **Ask** mode (default) shows every edit or command as an approval card with a diff.
 - **Auto-edit** mode applies file edits without asking (commands still ask).
@@ -68,6 +83,14 @@ The **Chat** tab is Claude Code running in your project through the Claude Agent
 Chat uses your existing Claude Code sign-in and is billed like any Claude Code session.
 
 ![Chat asking to approve an edit](docs/screenshots/06-chat-approval.png)
+
+### AI agent: Claude Code or OpenCode
+
+jot works with either [Claude Code](https://claude.com/claude-code) or [OpenCode](https://opencode.ai). Pick one in **Settings → AI agent**, or with `jot config agent auto|claude|opencode`. **Auto** (the default) uses Claude Code if it's installed, otherwise OpenCode. The agent is used by chat, `@jotai`, and the **Attach** and **Plan this →** buttons, which start `claude` or `opencode` in the terminal.
+
+To use OpenCode: `npm i -g opencode-ai`, then `opencode auth login` to connect a model provider. OpenCode reads the same `.claude/skills/`, so `/jot-attach` and `/jot-plan` work there too. With OpenCode, chat's **Ask** mode is read-only (OpenCode can't pause for approval), and **Auto-edit** lets it edit files but not run commands.
+
+![Choosing the AI agent in Settings](docs/screenshots/15-agent-settings.png)
 
 ## Features
 
@@ -102,7 +125,7 @@ jot also ships as a desktop app for macOS, Windows and Linux, built with Electro
 
 The builds aren't code-signed or notarized yet:
 
-- **macOS:** after dragging Jot to Applications, run `xattr -dr com.apple.quarantine /Applications/Jot.app` once, or right-click the app and choose **Open**.
+- **macOS:** after dragging Jot to Applications, run `xattr -dr com.apple.quarantine /Applications/Jot.app` once. Or open Jot, then go to **System Settings → Privacy & Security** and click **Open Anyway**. (Right-click → Open no longer skips this check on macOS 15 and later.)
 - **Windows:** in SmartScreen, choose **More info → Run anyway**. The terminal uses PowerShell.
 
 The installers are large (around 200 MB) because each one includes the Claude Code binary that the chat panel runs.
@@ -131,7 +154,7 @@ Running the workflow by hand (**Actions → Release desktop app → Run workflow
 - **Native build tools** (only needed if `node-pty` compiles from source on your platform):
   - **macOS:** Xcode Command Line Tools (`xcode-select --install`)
   - **Linux (Debian/Ubuntu):** `sudo apt install build-essential python3`
-- **Claude Code CLI (`claude`)** *(optional)* — for running Claude Code in the terminal with `/jot-attach` and `/jot-plan`, and signed in for the chat panel
+- **An AI agent** *(optional)*: the **Claude Code CLI (`claude`)**, signed in, or **OpenCode** (`npm i -g opencode-ai`, then `opencode auth login`). Used by chat, `@jotai`, `/jot-attach` and `/jot-plan`
 
 [OpenSpec](https://github.com/Fission-AI/OpenSpec) (`@fission-ai/openspec`) is installed alongside jot as a dependency. jot uses an `openspec` already on your `PATH` if there is one, otherwise the bundled copy, and adds it to the terminal's `PATH`.
 
@@ -187,6 +210,7 @@ jot list
 jot config
 jot config port 4800
 jot config planner none  # hide plans (or: openspec)
+jot config agent opencode  # AI agent: auto, claude or opencode
 ```
 
 Click **Attach** to run `/jot-attach <slug>` in the terminal, or **Plan this →** to run `/jot-plan <slug>`. If the terminal is at a shell prompt, jot starts `claude` with the command; if Claude is already running, it types the command into it.

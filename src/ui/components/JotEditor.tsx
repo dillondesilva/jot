@@ -3,10 +3,10 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import ReactMarkdown from "react-markdown";
@@ -30,9 +30,9 @@ import { countJotWords } from "@shared/wordCount";
 import { linkifyJotLinks, resolveJotLink } from "@shared/links";
 import type { JotSummary, PlanSummary } from "@shared/types";
 import { PlanStatusPill } from "@/components/LeftSidebar";
+import { MarkdownEditor, type AiCallbacks, type AiRequest, type MarkdownEditorHandle } from "@/components/MarkdownEditor";
 import { EquationPopover } from "@/components/EquationPopover";
 import { jotApi } from "@/lib/api";
-import { cn } from "@/lib/utils";
 
 interface JotEditorProps {
   slug: string | null;
@@ -62,37 +62,9 @@ interface JotEditorProps {
   /** Jots that link here. */
   backlinks?: JotSummary[];
   onOpenJot?: (slug: string) => void;
+  /** Runs an @jotai request. Absent: @jotai stays plain text. */
+  runAi?: (request: AiRequest, callbacks: AiCallbacks) => Promise<string>;
 }
-
-/** Pixel position of a caret in a textarea, via a mirror div with the same text styling. */
-function caretCoordinates(textarea: HTMLTextAreaElement, position: number): { top: number; left: number; height: number } {
-  const style = window.getComputedStyle(textarea);
-  const mirror = document.createElement("div");
-  for (const prop of [
-    "boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
-    "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
-    "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight",
-    "textTransform", "wordSpacing", "tabSize",
-  ] as const) {
-    mirror.style[prop] = style[prop];
-  }
-  mirror.style.position = "absolute";
-  mirror.style.visibility = "hidden";
-  mirror.style.whiteSpace = "pre-wrap";
-  mirror.style.overflowWrap = "break-word";
-  mirror.style.top = "0";
-  mirror.style.left = "-9999px";
-  mirror.textContent = textarea.value.slice(0, position);
-  const marker = document.createElement("span");
-  marker.textContent = textarea.value.slice(position) || ".";
-  mirror.appendChild(marker);
-  document.body.appendChild(mirror);
-  const coords = { top: marker.offsetTop, left: marker.offsetLeft, height: parseFloat(style.lineHeight) || 24 };
-  document.body.removeChild(mirror);
-  return coords;
-}
-
-const LINK_TRIGGER = /\[\[([^\[\]\n|]*)$/;
 
 export interface JotEditorHandle {
   insertAtCursor: (snippet: string) => void;
@@ -100,7 +72,6 @@ export interface JotEditorHandle {
   getSelection: () => string;
 }
 
-const autoGrowStyle = { fieldSizing: "content" } as CSSProperties;
 
 function resolveMediaSrc(rawSrc: string | undefined, diagramVersion: number): string {
   if (!rawSrc) return "";
@@ -141,6 +112,7 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
   jots = [],
   backlinks = [],
   onOpenJot,
+  runAi,
 }, ref) {
   const [mode, setMode] = useState<"write" | "preview">("write");
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -149,54 +121,11 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
   const [justAttached, setJustAttached] = useState(false);
   const [justPlanned, setJustPlanned] = useState(false);
 
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorRef = useRef<MarkdownEditorHandle | null>(null);
+  const titleRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const wordCount = useMemo(() => countJotWords(body), [body]);
-
-  // [[ autocomplete: the open "[[" before the caret, what's typed after it, and where to draw the list
-  const [linkQuery, setLinkQuery] = useState<{ start: number; text: string; top: number; left: number } | null>(null);
-  const [linkIndex, setLinkIndex] = useState(0);
-  const linkOptions = useMemo(() => {
-    if (!linkQuery) return [];
-    const q = linkQuery.text.trim().toLowerCase();
-    return jots
-      .filter((j) => j.slug !== slug)
-      .filter((j) => !q || j.title.toLowerCase().includes(q) || j.slug.includes(q))
-      .slice(0, 8);
-  }, [linkQuery, jots, slug]);
-
-  const updateLinkQuery = useCallback((textarea: HTMLTextAreaElement) => {
-    const caret = textarea.selectionStart;
-    if (caret !== textarea.selectionEnd) return setLinkQuery(null);
-    const match = textarea.value.slice(0, caret).match(LINK_TRIGGER);
-    if (!match) return setLinkQuery(null);
-    const coords = caretCoordinates(textarea, caret);
-    setLinkQuery((prev) => {
-      if (!prev || prev.start !== caret - match[1].length) setLinkIndex(0);
-      return { start: caret - match[1].length, text: match[1], top: coords.top + coords.height, left: coords.left };
-    });
-  }, []);
-
-  const completeLink = useCallback(
-    (jot: JotSummary) => {
-      const textarea = textareaRef.current;
-      if (!textarea || !linkQuery) return;
-      const caret = textarea.selectionStart;
-      // Swallow a "]]" the user already typed after the caret
-      const after = body.slice(caret).startsWith("]]") ? caret + 2 : caret;
-      const inserted = `${jot.slug}]]`;
-      const next = body.slice(0, linkQuery.start) + inserted + body.slice(after);
-      onBodyChange(next);
-      setLinkQuery(null);
-      const pos = linkQuery.start + inserted.length;
-      window.requestAnimationFrame(() => {
-        textarea.focus();
-        textarea.setSelectionRange(pos, pos);
-      });
-    },
-    [body, linkQuery, onBodyChange]
-  );
 
   const outgoing = useMemo(() => {
     const seen = new Set<string>();
@@ -217,25 +146,11 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
 
   const insertAtCursor = useCallback(
     (snippet: string) => {
-      const textarea = textareaRef.current;
-      if (!textarea) {
-        const prefix = body.length > 0 && !body.endsWith("\n") ? "\n" : "";
-        onBodyChange(`${body}${prefix}${snippet}`);
-        return;
-      }
-
-      const start = textarea.selectionStart ?? body.length;
-      const end = textarea.selectionEnd ?? body.length;
-      const before = body.slice(0, start);
-      const after = body.slice(end);
-      const next = `${before}${snippet}${after}`;
-      onBodyChange(next);
-
-      window.requestAnimationFrame(() => {
-        textarea.focus();
-        const cursor = start + snippet.length;
-        textarea.setSelectionRange(cursor, cursor);
-      });
+      const editor = editorRef.current;
+      if (editor) return editor.insertAtCursor(snippet);
+      // Reading view: append, and the editor picks it up when it opens
+      const prefix = body.length > 0 && !body.endsWith("\n") ? "\n" : "";
+      onBodyChange(`${body}${prefix}${snippet}`);
     },
     [body, onBodyChange]
   );
@@ -266,30 +181,12 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
     [insertAtCursor]
   );
 
-  const handlePaste = useCallback(
-    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      const items = e.clipboardData?.items;
-      if (!items) return;
-      for (const item of Array.from(items)) {
-        if (item.type.startsWith("image/")) {
-          const file = item.getAsFile();
-          if (file) {
-            e.preventDefault();
-            void uploadImageFile(file);
-            return;
-          }
-        }
-      }
-    },
-    [uploadImageFile]
-  );
-
   const handleDrop = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
       setIsDraggingFile(false);
       // Plain-text drops (e.g. a diagram dragged from the sidebar) are inserted
       // natively by the textarea at the drop position.
-      if (!e.dataTransfer.types.includes("Files")) return;
+      if (!e.dataTransfer.types.includes("Files") || e.defaultPrevented) return;
       e.preventDefault();
       const file = e.dataTransfer.files?.[0];
       if (file && file.type.startsWith("image/")) {
@@ -317,17 +214,40 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
     ref,
     () => ({
       insertAtCursor(snippet: string) {
-        setMode("write");
+        if (mode !== "write") {
+          setMode("write");
+          const prefix = body.length > 0 && !body.endsWith("\n") ? "\n" : "";
+          onBodyChange(`${body}${prefix}${snippet}`);
+          return;
+        }
         insertAtCursor(snippet);
       },
       getSelection() {
-        const textarea = textareaRef.current;
-        if (!textarea || mode !== "write") return "";
-        return body.slice(textarea.selectionStart ?? 0, textarea.selectionEnd ?? 0);
+        return mode === "write" ? (editorRef.current?.getSelection() ?? "") : "";
       },
     }),
-    [insertAtCursor, body, mode]
+    [insertAtCursor, body, mode, onBodyChange]
   );
+
+  const resolveImage = useCallback((src: string) => resolveMediaSrc(src, diagramVersion), [diagramVersion]);
+
+  // Long titles wrap onto more lines instead of scrolling sideways
+  useLayoutEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [title]);
+  useEffect(() => {
+    const el = titleRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight}px`;
+    });
+    observer.observe(el.parentElement ?? el);
+    return () => observer.disconnect();
+  }, []);
 
   const handlePlanClick = async () => {
     if (!onPlan) return;
@@ -440,19 +360,22 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
       {/* The page */}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex min-h-full w-full max-w-[46rem] flex-col px-8 pb-24 pt-8 sm:px-12">
-          <input
-            type="text"
+          <textarea
+            ref={titleRef}
+            rows={1}
             value={title}
-            onChange={(e) => onTitleChange(e.target.value)}
+            onChange={(e) => onTitleChange(e.target.value.replace(/\r?\n/g, " "))}
             onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === "ArrowDown") {
+              const atEnd = e.currentTarget.selectionStart === e.currentTarget.value.length;
+              if (e.key === "Enter" || (e.key === "ArrowDown" && atEnd)) {
                 e.preventDefault();
                 setMode("write");
-                window.requestAnimationFrame(() => textareaRef.current?.focus());
+                window.requestAnimationFrame(() => editorRef.current?.focus());
               }
             }}
             placeholder="Untitled"
-            className="w-full bg-transparent text-[2rem] font-bold leading-tight tracking-tight text-stone-900 placeholder:text-stone-300 focus:outline-none"
+            aria-label="Title"
+            className="w-full resize-none overflow-hidden bg-transparent text-[2rem] font-bold leading-tight tracking-tight text-stone-900 placeholder:text-stone-300 focus:outline-none"
           />
 
           {(saveError || mediaError) && (
@@ -466,76 +389,20 @@ export const JotEditor = forwardRef<JotEditorHandle, JotEditorProps>(function Jo
 
           <div className="relative mt-5 flex-1">
             {mode === "write" ? (
-              <textarea
-                ref={textareaRef}
+              <MarkdownEditor
+                ref={editorRef}
                 value={body}
-                onChange={(e) => {
-                  onBodyChange(e.target.value);
-                  updateLinkQuery(e.target);
-                }}
-                onKeyDown={(e) => {
-                  if (!linkQuery || linkOptions.length === 0) {
-                    if (linkQuery && e.key === "Escape") setLinkQuery(null);
-                    return;
-                  }
-                  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                    e.preventDefault();
-                    const step = e.key === "ArrowDown" ? 1 : -1;
-                    setLinkIndex((i) => (i + step + linkOptions.length) % linkOptions.length);
-                  } else if (e.key === "Enter" || e.key === "Tab") {
-                    e.preventDefault();
-                    completeLink(linkOptions[Math.min(linkIndex, linkOptions.length - 1)]);
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    setLinkQuery(null);
-                  }
-                }}
-                onClick={(e) => updateLinkQuery(e.currentTarget)}
-                onBlur={() => window.setTimeout(() => setLinkQuery(null), 120)}
-                onPaste={handlePaste}
-                placeholder="Start writing. Type [[ to link another jot, paste or drop images, add $equations$…"
-                style={autoGrowStyle}
-                className="min-h-[50vh] w-full resize-none bg-transparent text-[16px] leading-7 text-stone-800 placeholder:text-stone-300 focus:outline-none"
-                spellCheck
+                onChange={onBodyChange}
+                placeholder="Start writing. Type [[ to link a jot, @jotai to ask AI, paste or drop images…"
+                jots={jots}
+                currentSlug={slug}
+                resolveImage={resolveImage}
+                imageVersion={diagramVersion}
+                onEditDiagram={handleEditDiagram}
+                onImageFile={(file) => void uploadImageFile(file)}
+                runAi={runAi}
               />
-            ) : null}
-            {mode === "write" && linkQuery && (
-              <div
-                className="absolute z-20 w-72 overflow-hidden rounded-lg border border-stone-200 bg-white py-1 shadow-lg"
-                style={{ top: linkQuery.top + 4, left: Math.min(linkQuery.left, 400) }}
-                role="listbox"
-                aria-label="Link a jot"
-              >
-                <div className="px-3 pb-1 pt-0.5 text-[10px] font-medium uppercase tracking-wider text-stone-400">
-                  Link a jot
-                </div>
-                {linkOptions.length === 0 ? (
-                  <div className="px-3 py-1.5 text-xs text-stone-400">No matching jots</div>
-                ) : (
-                  linkOptions.map((jot, i) => (
-                    <button
-                      key={jot.slug}
-                      type="button"
-                      role="option"
-                      aria-selected={i === linkIndex}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        completeLink(jot);
-                      }}
-                      onMouseEnter={() => setLinkIndex(i)}
-                      className={cn(
-                        "flex w-full flex-col px-3 py-1.5 text-left",
-                        i === linkIndex ? "bg-stone-100" : "hover:bg-stone-50"
-                      )}
-                    >
-                      <span className="truncate text-sm text-stone-800">{jot.title}</span>
-                      <span className="truncate font-mono text-[10px] text-stone-400">{jot.slug}</span>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
-            {mode === "write" ? null : body.trim() ? (
+            ) : body.trim() ? (
               <article className="jot-markdown prose prose-stone max-w-none prose-h1:text-[2rem] prose-h1:font-bold prose-h1:mb-6 prose-h2:text-xl prose-h2:mt-8 prose-h3:text-lg prose-headings:tracking-tight prose-code:rounded prose-code:bg-stone-100 prose-code:px-1 prose-code:py-0.5 prose-code:font-mono prose-code:text-[14px] prose-code:before:content-none prose-code:after:content-none">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm, remarkMath]}

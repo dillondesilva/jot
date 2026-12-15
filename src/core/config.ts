@@ -23,6 +23,9 @@ function readJsonConfig(filePath: string): Partial<JotConfig> {
     if (parsed.planner === "openspec" || parsed.planner === "none") {
       result.planner = parsed.planner;
     }
+    if (parsed.agent === "auto" || parsed.agent === "claude" || parsed.agent === "opencode") {
+      result.agent = parsed.agent;
+    }
     return result;
   } catch {
     return {};
@@ -47,6 +50,9 @@ export function writeSystemConfig(patch: Partial<JotConfig>): Partial<JotConfig>
   if (patch.planner !== undefined) {
     next.planner = patch.planner;
   }
+  if (patch.agent !== undefined) {
+    next.agent = patch.agent;
+  }
   writeJsonConfig(getSystemConfigPath(), next);
   return next;
 }
@@ -63,6 +69,9 @@ export function writeProjectConfig(configPath: string, patch: Partial<JotConfig>
   }
   if (patch.planner !== undefined) {
     next.planner = patch.planner;
+  }
+  if (patch.agent !== undefined) {
+    next.agent = patch.agent;
   }
   writeJsonConfig(configPath, next);
   return next;
@@ -82,6 +91,7 @@ export function resolveEffectiveConfig(projectConfigPath: string): {
     effective: {
       port: project.port ?? system.port ?? DEFAULT_PORT,
       planner: project.planner ?? system.planner ?? "openspec",
+      agent: project.agent ?? system.agent ?? "auto",
     },
     system,
     project,

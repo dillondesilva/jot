@@ -17,6 +17,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import type { AgentKind } from "@shared/types";
 import type { ChatClientMessage, ChatContext, ChatMode, ChatServerMessage } from "@shared/chat";
 import { cn } from "@/lib/utils";
 
@@ -60,6 +61,8 @@ interface ChatPanelProps extends ChatSurfaceContext {
   projectRoot?: string;
   /** Set by the parent to send a prompt programmatically (e.g. from a toolbar). */
   queuedPrompt?: { id: number; text: string } | null;
+  /** Which agent answers. */
+  agent?: AgentKind;
 }
 
 const autoGrowStyle = { fieldSizing: "content" } as CSSProperties;
@@ -166,7 +169,9 @@ function relPath(path: string, projectRoot?: string) {
 
 /* ---------------- component ---------------- */
 
-export function ChatPanel({ projectRoot, getContext, view, queuedPrompt }: ChatPanelProps) {
+export function ChatPanel({ projectRoot, getContext, view, queuedPrompt, agent = "claude" }: ChatPanelProps) {
+  const agentName = agent === "opencode" ? "OpenCode" : "Claude Code";
+  const shortName = agent === "opencode" ? "OpenCode" : "Claude";
   const [chat, setChat] = useState<PersistedChat>(() => loadChat(projectRoot));
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<ChatMode>(
@@ -409,7 +414,7 @@ export function ChatPanel({ projectRoot, getContext, view, queuedPrompt }: ChatP
             className={cn("h-1.5 w-1.5 shrink-0 rounded-full", connected ? "bg-emerald-500" : "bg-stone-300")}
             title={connected ? "Connected" : "Connecting…"}
           />
-          <span className="truncate font-mono">{model ?? "Claude Code"}</span>
+          <span className="truncate font-mono">{agent === "opencode" ? "OpenCode" : (model ?? "Claude Code")}</span>
         </div>
         <div className="flex items-center gap-1">
           <div className="inline-flex rounded-md border border-stone-200 bg-white p-0.5 text-[11px]">
@@ -458,9 +463,9 @@ export function ChatPanel({ projectRoot, getContext, view, queuedPrompt }: ChatP
         {chat.entries.length === 0 && (
           <div className="mt-6 rounded-xl border border-dashed border-stone-300 bg-white/60 p-4 text-center">
             <Sparkles className="mx-auto mb-2 h-5 w-5 text-amber-500" />
-            <p className="text-sm font-medium text-stone-800">Chat with Claude about this project</p>
+            <p className="text-sm font-medium text-stone-800">Chat with {shortName} about this project</p>
             <p className="mt-1 text-xs text-stone-500">
-              Claude Code runs in this project with your skills and CLAUDE.md. It sees what you have open, and edits
+              {agentName} runs in this project with your skills and CLAUDE.md. It sees what you have open, and edits
               show up live in the editor.
             </p>
           </div>
@@ -640,12 +645,18 @@ export function ChatPanel({ projectRoot, getContext, view, queuedPrompt }: ChatP
             }}
             rows={2}
             style={autoGrowStyle}
-            placeholder={connected ? "Ask Claude… (Enter to send, / for skills)" : "Connecting to Claude Code…"}
+            placeholder={connected ? `Ask ${shortName}… (Enter to send, / for skills)` : `Connecting to ${agentName}…`}
             className="max-h-48 min-h-[44px] w-full resize-none bg-transparent px-2.5 py-1.5 text-[13px] text-stone-800 placeholder:text-stone-400 focus:outline-none"
           />
           <div className="flex items-center justify-between px-2 pb-1.5">
             <span className="text-[10px] text-stone-400">
-              {mode === "ask" ? "Asks before edits & commands" : "Edits apply automatically"}
+              {agent === "opencode"
+                ? mode === "ask"
+                  ? "Read-only: switch to Auto-edit to allow edits"
+                  : "Edits apply automatically · no commands"
+                : mode === "ask"
+                  ? "Asks before edits & commands"
+                  : "Edits apply automatically"}
             </span>
             {running ? (
               <button

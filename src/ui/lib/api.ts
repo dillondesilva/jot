@@ -1,4 +1,6 @@
 import type {
+  AgentSetting,
+  AgentStatus,
   DiagramSummary,
   JotConfigResponse,
   JotDocument,
@@ -33,13 +35,57 @@ export const jotApi = {
   },
 
   updateConfig(
-    patch: { planner?: "openspec" | "none" },
+    patch: { planner?: "openspec" | "none"; agent?: AgentSetting },
     scope: "project" | "system" | "both" = "project"
   ): Promise<JotConfigResponse> {
     return requestJson<JotConfigResponse>("/api/config", {
       method: "PATCH",
       body: JSON.stringify({ ...patch, scope }),
     });
+  },
+
+  getAgents(): Promise<AgentStatus> {
+    return requestJson<AgentStatus>("/api/agents");
+  },
+
+  /**
+   * @jotai: asks the active agent to write at the cursor. Calls onText with the text
+   * so far while it streams, and resolves with the final markdown.
+   */
+  async inlineAi(
+    request: { prompt: string; before: string; after: string; title?: string },
+    onText: (text: string) => void,
+    signal: AbortSignal
+  ): Promise<string> {
+    const res = await fetch("/api/ai/inline", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      const err = await res.json().catch(() => null);
+      throw new Error((err as { error?: string } | null)?.error ?? `Request failed (${res.status}).`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line) as { type: string; text?: string; message?: string };
+        if (msg.type === "text" && msg.text !== undefined) onText(msg.text);
+        else if (msg.type === "done") return msg.text ?? "";
+        else if (msg.type === "error") throw new Error(msg.message ?? "The AI request failed.");
+      }
+    }
+    throw new Error("The AI request ended early.");
   },
 
   reinstallSkill(): Promise<{ ok: boolean; skillPath: string }> {

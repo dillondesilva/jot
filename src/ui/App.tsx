@@ -12,6 +12,7 @@ import {
   type JotConfigResponse,
   type JotSummary,
   type PlanArtifact,
+  type AgentStatus,
   type PlannerStatus,
   type PlanSummary,
   type SpecSummary,
@@ -25,6 +26,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Input } from "@/components/ui/input";
 import { LeftSidebar, type WorkspaceView } from "@/components/LeftSidebar";
 import { JotEditor, type JotEditorHandle } from "@/components/JotEditor";
+import type { AiCallbacks, AiRequest } from "@/components/MarkdownEditor";
 import { PlanEditor } from "@/components/PlanEditor";
 import { DiagramsPanel, diagramEmbed } from "@/components/DiagramsPanel";
 import { ChatPanel, type ChatSurfaceContext } from "@/components/ChatPanel";
@@ -53,6 +55,7 @@ export function App() {
   const [plans, setPlans] = useState<PlanSummary[]>([]);
   const [specs, setSpecs] = useState<SpecSummary[]>([]);
   const [planner, setPlanner] = useState<PlannerStatus | null>(null);
+  const [agents, setAgents] = useState<AgentStatus | null>(null);
   const [initializingPlanner, setInitializingPlanner] = useState(false);
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -235,6 +238,11 @@ export function App() {
             .getJot(v.slug)
             .then((doc) => {
               if (stateRef.current.isDirty) return;
+              // Our own autosave also fires this event. The file on disk has trailing
+              // whitespace trimmed, so only reload for a real outside change, or the
+              // space or newline just typed at the end would vanish.
+              const draft = draftRef.current;
+              if (doc.title.trim() === draft.title.trim() && doc.body.trimEnd() === draft.body.trimEnd()) return;
               setTitle(doc.title);
               setBody(doc.body);
               setLastSavedAt(doc.updatedAt);
@@ -265,11 +273,10 @@ export function App() {
       const saved = await jotApi.saveJot({ slug: activeSlug ?? undefined, ...snapshot });
       setView({ kind: "jot", slug: saved.slug });
       setLastSavedAt(saved.updatedAt);
-      // Only adopt the server's copy if nothing was typed while saving
+      // Keep the editor's own text: the server's copy is trimmed, and adopting it
+      // would undo trailing spaces or newlines. Stay dirty if typing continued.
       const latest = draftRef.current;
       if (latest.title === snapshot.title && latest.body === snapshot.body) {
-        setTitle(saved.title);
-        setBody(saved.body);
         setIsDirty(false);
       }
       await refreshJots();
@@ -281,6 +288,24 @@ export function App() {
       setIsSaving(false);
     }
   }, [activeSlug, title, body, refreshJots]);
+
+  const refreshAgents = useCallback(async () => {
+    try {
+      setAgents(await jotApi.getAgents());
+    } catch {
+      // older server: keep defaults
+    }
+  }, []);
+  useEffect(() => {
+    void refreshAgents();
+  }, [refreshAgents]);
+
+  /** @jotai in the editor: the active agent writes at the cursor. */
+  const runAi = useCallback(
+    (request: AiRequest, callbacks: AiCallbacks) =>
+      jotApi.inlineAi({ ...request, title: draftRef.current.title }, callbacks.onText, callbacks.signal),
+    []
+  );
 
   const handleDelete = useCallback(
     async (slugToDelete: string) => {
@@ -597,6 +622,7 @@ export function App() {
                 linkedPlans={linkedPlans}
                 backlinks={backlinks}
                 onOpenJot={openJot}
+                runAi={runAi}
                 onOpenPlan={(id) => {
                   const plan = plans.find((p) => p.id === id);
                   if (plan) openPlan(plan);
@@ -696,7 +722,12 @@ export function App() {
                 )}
                 {/* Chat stays mounted so a running conversation survives tab switches */}
                 <div className={cn("h-full", layout.rightTab !== "chat" && "hidden")}>
-                  <ChatPanel projectRoot={config?.projectRoot} getContext={getChatContext} view={chatView} />
+                  <ChatPanel
+                    projectRoot={config?.projectRoot}
+                    getContext={getChatContext}
+                    view={chatView}
+                    agent={agents?.active}
+                  />
                 </div>
               </div>
             </aside>
@@ -708,12 +739,12 @@ export function App() {
         open={diagramModal.open}
         editingDiagramName={diagramModal.name}
         onOpenChange={(open) => setDiagramModal((m) => ({ ...m, open }))}
-        onSaved={({ markdownEmbed, isUpdate }) => {
+        onSaved={() => {
           setDiagramVersion((v) => v + 1);
           void refreshDiagrams();
-          if (!isUpdate && view.kind === "jot") {
-            editorRef.current?.insertAtCursor(`\n${markdownEmbed}\n`);
-          }
+        }}
+        onCreatedAndClosed={({ markdownEmbed }) => {
+          if (view.kind === "jot") editorRef.current?.insertAtCursor(`\n${markdownEmbed}\n`);
         }}
       />
 
@@ -724,7 +755,9 @@ export function App() {
         onConfigUpdated={(next) => {
           setConfig(next);
           void refreshPlans();
+          void refreshAgents();
         }}
+        agents={agents}
       />
 
       <Dialog open={newPlanOpen} onOpenChange={setNewPlanOpen}>

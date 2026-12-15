@@ -1,11 +1,23 @@
 export const DEFAULT_PORT = 4721;
 
 export type PlannerKind = "openspec" | "none";
+/** Which coding agent jot drives: the terminal buttons, chat and @jotai. "auto" picks one that's installed. */
+export type AgentSetting = "auto" | "claude" | "opencode";
+export type AgentKind = "claude" | "opencode";
+
+export interface AgentStatus {
+  /** The agent jot uses right now (the setting, with "auto" resolved). */
+  active: AgentKind;
+  setting: AgentSetting;
+  claude: { installed: boolean };
+  opencode: { installed: boolean };
+}
 
 export interface JotConfig {
   port: number;
   /** Planning tool shown alongside jots. Defaults to OpenSpec. */
   planner: PlannerKind;
+  agent: AgentSetting;
 }
 
 export interface JotConfigResponse {
@@ -50,6 +62,8 @@ export interface DiagramSummary {
 
 export interface SaveDiagramPayload {
   name?: string;
+  /** First save of a new diagram: pick a free name instead of overwriting. */
+  create?: boolean;
   sceneJson: string;
   svg: string;
 }

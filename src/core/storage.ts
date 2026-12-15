@@ -411,6 +411,14 @@ export class JotStorage {
       name = `diagram-${rand}`;
     }
 
+    // A new diagram never overwrites an existing one with the same name
+    if (payload.create) {
+      const base = name;
+      for (let i = 2; fs.existsSync(resolveSafeChild(this.paths.diagramsDir, `${name}.excalidraw`)); i++) {
+        name = `${base}-${i}`;
+      }
+    }
+
     const jsonFile = resolveSafeChild(this.paths.diagramsDir, `${name}.excalidraw`);
     const svgFile = resolveSafeChild(this.paths.diagramsDir, `${name}.svg`);
 
