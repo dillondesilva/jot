@@ -1,7 +1,7 @@
 export const DEFAULT_PORT = 4721;
 
 export type PlannerKind = "openspec" | "none";
-/** Which coding agent jot drives: the terminal buttons, chat and @jotai. "auto" picks one that's installed. */
+/** Which coding agent jot drives: the agent terminals, the Attach and Plan buttons, and @jotai. "auto" picks one that's installed. */
 export type AgentSetting = "auto" | "claude" | "opencode" | "cursor";
 export type AgentKind = "claude" | "opencode" | "cursor";
 export const AGENT_SETTINGS: readonly AgentSetting[] = ["auto", "claude", "opencode", "cursor"];

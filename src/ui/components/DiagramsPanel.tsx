@@ -14,6 +14,8 @@ interface DiagramsPanelProps {
   onInsert: (name: string) => void;
   onNew: () => void;
   onSelectJot: (slug: string) => void;
+  /** Inside the left sidebar: no header or scroller of its own, smaller cards. */
+  embedded?: boolean;
 }
 
 export function diagramEmbed(name: string): string {
@@ -40,6 +42,7 @@ export function DiagramsPanel({
   onInsert,
   onNew,
   onSelectJot,
+  embedded = false,
 }: DiagramsPanelProps) {
   // Reverse index: diagram name → jots that embed it
   const linkedFrom = useMemo(() => {
@@ -55,8 +58,8 @@ export function DiagramsPanel({
   }, [jots]);
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between px-3 py-2">
+    <div className={cn("flex flex-col", !embedded && "h-full")}>
+      <div className={cn("flex items-center justify-between px-3 py-2", embedded && "hidden")}>
         <span className="font-mono text-[11px] text-stone-500">jots/diagrams/</span>
         <button
           type="button"
@@ -68,18 +71,28 @@ export function DiagramsPanel({
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3 pb-4">
+      <div className={cn(embedded ? "px-1 pb-1 pt-0.5" : "flex-1 overflow-y-auto px-3 pb-4")}>
         {diagrams.length === 0 ? (
-          <div className="mt-4 rounded-lg border border-dashed border-stone-300 p-4 text-center text-xs text-stone-500">
+          <div
+            className={cn(
+              "rounded-lg border border-dashed border-stone-300 text-center text-xs text-stone-500",
+              embedded ? "p-3" : "mt-4 p-4"
+            )}
+          >
             <PenTool className="mx-auto mb-2 h-4 w-4 text-stone-400" />
             No Excalidraw diagrams yet. Sketch one and it will show up here.
           </div>
         ) : (
           <>
-            <p className="mb-2 text-[11px] text-stone-400">
+            <p className={cn("mb-2 text-[11px] text-stone-400", embedded && "px-1")}>
               Drag a diagram into the document to embed it.
             </p>
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2.5">
+            <div
+              className={cn(
+                "grid gap-2.5",
+                embedded ? "grid-cols-[repeat(auto-fill,minmax(105px,1fr))] gap-2" : "grid-cols-[repeat(auto-fill,minmax(130px,1fr))]"
+              )}
+            >
               {diagrams.map((d) => {
                 const embedded = activeJotDiagrams.includes(d.name);
                 const backlinks = linkedFrom.get(d.name) ?? [];

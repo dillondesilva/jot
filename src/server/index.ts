@@ -29,7 +29,6 @@ import {
 import { createWorkspaceWatcher } from "./watcher.js";
 import { spawnShell } from "./pty.js";
 import { AGENT_LABEL, cursorAgentCommand, getAgentStatus, inlineWrite } from "./agents.js";
-import { attachChatServer } from "./chat.js";
 import { getSnapshotStatus, initRepo, jotAtVersion, jotHistory, restoreJot, takeSnapshot } from "../core/snapshot.js";
 import {
   isAgentSetting,
@@ -564,19 +563,8 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
   const wss = new WebSocketServer({ noServer: true });
   const activePtys = new Set<pty.IPty>();
 
-  const chat = attachChatServer({
-    projectRoot: paths.projectRoot,
-    isLocalOrigin,
-    getAgent: activeAgent,
-    getModel: agentModel,
-  });
-
   server.on("upgrade", (req, socket, head) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (reqUrl.pathname === "/ws/chat") {
-      chat.handleUpgrade(req, socket, head);
-      return;
-    }
     if (reqUrl.pathname !== "/ws/terminal") {
       socket.destroy();
       return;
@@ -645,6 +633,43 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
 
     activePtys.add(term);
 
+    const shellName = path.basename(shell).toLowerCase();
+    const foregroundName = () => {
+      try {
+        return path.basename(term.process || "").toLowerCase();
+      } catch {
+        return "";
+      }
+    };
+    const atShellPrompt = () => {
+      const foreground = foregroundName();
+      return (
+        foreground === shellName ||
+        ["bash", "zsh", "sh", "fish", "dash", "powershell.exe", "pwsh.exe", "cmd.exe"].includes(foreground)
+      );
+    };
+    /** The command that starts the active agent, with an optional first prompt. */
+    const agentLaunch = (prompt?: string) => {
+      const agent = activeAgent();
+      const model = agentModel();
+      const modelFlag = model ? ` --model ${shellQuote(model)}` : "";
+      const first = prompt ? ` ${shellQuote(prompt)}` : "";
+      if (agent === "opencode") return `opencode${modelFlag}${prompt ? ` --prompt ${shellQuote(prompt)}` : ""}`;
+      if (agent === "cursor") return `${cursorAgentCommand()}${modelFlag}${first}`;
+      return `claude${first}`;
+    };
+
+    // Tell the tab what's running in it (the shell, claude, opencode…) so tabs can be told apart
+    let lastTitle = "";
+    const sendTitle = () => {
+      const title = foregroundName();
+      if (!title || title === lastTitle || ws.readyState !== ws.OPEN) return;
+      lastTitle = title;
+      ws.send(JSON.stringify({ type: "title", data: title }));
+    };
+    const titleTimer = setInterval(sendTitle, 1000);
+    sendTitle();
+
     term.onData((data) => {
       if (ws.readyState === ws.OPEN) {
         ws.send(JSON.stringify({ type: "output", data }));
@@ -652,6 +677,7 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     });
 
     term.onExit(({ exitCode }) => {
+      clearInterval(titleTimer);
       activePtys.delete(term);
       if (ws.readyState === ws.OPEN) {
         ws.send(JSON.stringify({ type: "exit", exitCode }));
@@ -671,21 +697,10 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         } else if (msg.type === "claude-command" && typeof msg.data === "string" && msg.data.startsWith("/")) {
           // If the shell itself is in the foreground, start the agent (Claude Code,
           // OpenCode or Cursor) with the command as its first prompt; otherwise type into it.
-          const foreground = path.basename(term.process || "").toLowerCase();
-          const shellName = path.basename(shell).toLowerCase();
-          const atShellPrompt =
-            foreground === shellName ||
-            ["bash", "zsh", "sh", "fish", "dash", "powershell.exe", "pwsh.exe", "cmd.exe"].includes(foreground);
-          const agent = activeAgent();
-          const model = agentModel();
-          const modelFlag = model ? ` --model ${shellQuote(model)}` : "";
-          const launch =
-            agent === "opencode"
-              ? `opencode${modelFlag} --prompt ${shellQuote(msg.data)}`
-              : agent === "cursor"
-                ? `${cursorAgentCommand()}${modelFlag} ${shellQuote(msg.data)}`
-                : `claude ${shellQuote(msg.data)}`;
-          term.write(atShellPrompt ? `${launch}\r` : `${msg.data}\r`);
+          term.write(atShellPrompt() ? `${agentLaunch(msg.data)}\r` : `${msg.data}\r`);
+        } else if (msg.type === "agent-start") {
+          // Start the active agent, unless something is already running in this terminal
+          if (atShellPrompt()) term.write(`${agentLaunch()}\r`);
         } else if (
           msg.type === "resize" &&
           typeof msg.cols === "number" &&
@@ -701,6 +716,7 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     });
 
     ws.on("close", () => {
+      clearInterval(titleTimer);
       if (activePtys.has(term)) {
         activePtys.delete(term);
         try {
@@ -721,7 +737,6 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     url,
     close: async () => {
       watcher.close();
-      chat.close();
       for (const term of activePtys) {
         try {
           term.kill();

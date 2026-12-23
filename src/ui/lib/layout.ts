@@ -1,23 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type RightTab = "diagrams" | "chat";
-
 export interface LayoutState {
   leftOpen: boolean;
   rightOpen: boolean;
-  terminalOpen: boolean;
   leftWidth: number;
   rightWidth: number;
-  terminalHeight: number;
-  rightTab: RightTab;
 }
 
-const STORAGE_KEY = "jot.layout.v1";
+// v2: the right sidebar became agent terminals, so older widths and tabs don't carry over
+const STORAGE_KEY = "jot.layout.v2";
 
 export const LAYOUT_LIMITS = {
   leftWidth: { min: 200, max: 420 },
-  rightWidth: { min: 260, max: 640 },
-  terminalHeight: { min: 140, max: 900 },
+  rightWidth: { min: 260, max: 1000 },
 } as const;
 
 function isNarrowViewport(): boolean {
@@ -28,12 +23,10 @@ function defaultLayout(): LayoutState {
   const narrow = isNarrowViewport();
   return {
     leftOpen: !narrow,
-    rightOpen: !narrow,
-    terminalOpen: false,
+    // The terminals open on demand (Ctrl+`, or Attach / Plan this)
+    rightOpen: false,
     leftWidth: 260,
-    rightWidth: 320,
-    terminalHeight: 300,
-    rightTab: "diagrams",
+    rightWidth: 480,
   };
 }
 
@@ -48,13 +41,11 @@ function loadLayout(): LayoutState {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<LayoutState>;
     const merged = { ...fallback, ...parsed };
+    // Wider widths than before are allowed now; narrower saved ones still apply
     // Sidebars always start closed on narrow screens, where they overlay the document
     if (isNarrowViewport()) {
       merged.leftOpen = false;
       merged.rightOpen = false;
-    }
-    if (!["diagrams", "chat"].includes(merged.rightTab)) {
-      merged.rightTab = "diagrams";
     }
     return merged;
   } catch {
@@ -64,7 +55,7 @@ function loadLayout(): LayoutState {
 
 /**
  * Obsidian-style workspace layout (left sidebar, centred document, right
- * sidebar, bottom terminal drawer), persisted to localStorage so the
+ * sidebar of agent terminals), persisted to localStorage so the
  * workspace reopens the way it was left.
  */
 export function useLayoutState() {
@@ -82,14 +73,14 @@ export function useLayoutState() {
     setLayout((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  const toggle = useCallback((key: "leftOpen" | "rightOpen" | "terminalOpen") => {
+  const toggle = useCallback((key: "leftOpen" | "rightOpen") => {
     setLayout((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
   const resize = useCallback(
-    (key: "leftWidth" | "rightWidth" | "terminalHeight", value: number) => {
+    (key: "leftWidth" | "rightWidth", value: number) => {
       const limits = LAYOUT_LIMITS[key];
-      const max = key === "terminalHeight" ? Math.min(limits.max, window.innerHeight - 160) : limits.max;
+      const max = Math.min(limits.max, Math.max(limits.min, window.innerWidth - 420));
       setLayout((prev) => ({ ...prev, [key]: clamp(value, limits.min, max) }));
     },
     []
@@ -100,7 +91,7 @@ export function useLayoutState() {
 
 /**
  * Returns a mousedown handler that reports the pointer delta while dragging.
- * `axis` "x" for column handles, "y" for the terminal drawer handle.
+ * `axis` "x" for column handles, "y" for row handles.
  */
 export function useDragResize(axis: "x" | "y", onDrag: (startValue: number, delta: number) => void) {
   const stateRef = useRef<{ start: number; startValue: number } | null>(null);

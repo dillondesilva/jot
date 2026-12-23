@@ -1,8 +1,8 @@
 # jot
 
-A combined CLI and minimal web studio for writing short technical markdown notes (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with a minimisable live terminal, an AI chat panel and `@jotai` (Claude Code, OpenCode with any provider including OpenRouter, or Cursor's agent), and the `/jot-attach` and `/jot-plan` agent skills.
+A combined CLI and minimal web studio for writing short technical markdown notes (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with tabs of live agent terminals beside your notes and `@jotai` (Claude Code, OpenCode with any provider including OpenRouter, or Cursor's agent), and the `/jot-attach` and `/jot-plan` agent skills.
 
-![jot studio: jots and plans on the left, the jot in the centre, diagrams on the right](docs/screenshots/01-three-pane.png)
+![jot studio: jots and diagrams on the left, the jot in the centre, agent terminals on the right](docs/screenshots/20-terminal-tabs.png)
 
 ## The studio
 
@@ -10,19 +10,20 @@ The web studio is laid out like an Obsidian vault:
 
 | Pane | What's there |
 |------|--------------|
-| **Left sidebar** | Search, **Jots** (word count, diagrams, where their plans are), **Plans** (OpenSpec changes with status and task progress, archived ones folded away), **Specs** |
+| **Left sidebar** | Search, **Jots** (word count, diagrams, where their plans are), **Diagrams** (thumbnails of `jots/diagrams/`; drag one into the jot, or click one to edit it), **Plans** (OpenSpec changes with status and task progress, archived ones folded away), **Specs** |
 | **Centre** | The open jot or OpenSpec change as a full page (edit or reading view). Changes show proposal, design, tasks and spec deltas, **read-only unless you unlock them** |
-| **Right sidebar** | **Diagrams** (thumbnails of `jots/diagrams/`; drag one into the jot or click + to insert) and **Chat** |
-| **Terminal drawer** | A real PTY at the bottom. Minimise it to a one-line strip; it keeps running |
+| **Right sidebar** | **Agent terminals**: tabs of real shells, one per agent session, so you can run several side by side. Hidden tabs (and a closed sidebar) keep running |
 
-Keyboard shortcuts (`Mod` is ⌘ on macOS, Ctrl elsewhere):
+Keyboard shortcuts (`Mod` is ⌘ on macOS, Ctrl elsewhere; the `Ctrl` ones are Ctrl on macOS too, so they never clash with your browser's tab shortcuts or take a key your agent uses):
 
 | Shortcut | Action |
 |----------|--------|
-| ``Ctrl+` `` | Toggle the terminal drawer |
+| ``Ctrl+` `` | Jump between the document and the agent terminal (back to where your cursor was) |
+| `Ctrl+Shift+[` / `Ctrl+Shift+]` | Previous / next: terminal tab when you're in a terminal, jot when you're in the document |
+| `Ctrl+Shift+1…9` | Jump to terminal tab 1–9 |
+| ``Ctrl+Shift+` `` | New terminal tab |
+| `Mod+Shift+\` | Show or hide the agent terminals |
 | `Mod+\` | Toggle the left sidebar |
-| `Mod+Shift+\` | Toggle the right sidebar |
-| `Mod+Shift+L` | Open chat |
 | `Mod+E` | Switch between editing and reading view |
 | `[[` | Link another jot (autocomplete) |
 | `@jotai …` + Enter | Ask AI to write into the jot at that spot |
@@ -86,30 +87,28 @@ The status shows next to the plan in the sidebar, at the top of the plan, on the
 
 ![A spec showing the plan and jot that shaped it](docs/screenshots/18-spec-shaped-by.png)
 
-**Plans are records.** A plan captures what was decided, so it opens read-only. **Apply** and **Archive** run the OpenSpec skills in the terminal, and Claude ticks tasks as it goes. To fix a typo or tick a task by hand, click the lock to unlock it (autosave is on while unlocked). Archived plans can't be edited at all. For a change of direction, write a new jot and plan that instead; the chat's *Write a follow-up jot* action helps.
+**Plans are records.** A plan captures what was decided, so it opens read-only. **Apply** and **Archive** run the OpenSpec skills in the terminal, and Claude ticks tasks as it goes. To fix a typo or tick a task by hand, click the lock to unlock it (autosave is on while unlocked). Archived plans can't be edited at all. For a change of direction, write a new jot and plan that instead; ask your agent to draft it from the plan.
 
 ![An OpenSpec change open in the centre pane](docs/screenshots/04-plan-tasks.png)
 
-### Chat
+### Agent terminals
 
-The **Chat** tab is Claude Code (or OpenCode, see below) running in your project, so it sees the same skills, `CLAUDE.md` and OpenSpec setup. The open jot or plan, your selection and its diagrams are attached as context chips, with quick actions such as *Tighten this jot*, *Poke holes*, *Plan this jot* and *What's next?*.
+The right sidebar holds your agent terminals. Each tab is its own shell in the project, so you can run several agent sessions at once, for example one planning a jot while another applies a plan.
 
-- **Ask** mode (default) shows every edit or command as an approval card with a diff.
-- **Auto-edit** mode applies file edits without asking (commands still ask).
-
-Chat uses your existing Claude Code sign-in and is billed like any Claude Code session.
-
-![Chat asking to approve an edit](docs/screenshots/06-chat-approval.png)
+- **+** opens a plain shell. The **✦** button opens a new tab and starts your agent in it (whichever is chosen in Settings: Claude Code, OpenCode or Cursor).
+- A tab is named after what's running in it (`claude`, `opencode`, `agent`…), with an amber dot while a program runs and green at the prompt.
+- **Attach**, **Plan this →**, **Apply** and **Archive** run in the tab you're looking at. If it's at a shell prompt, jot starts the agent with the command; if an agent is already running there, jot types the command into it.
+- Closing a tab ends its shell. Hiding the sidebar doesn't: everything keeps running.
 
 ### AI agent: Claude Code, OpenCode (incl. OpenRouter) or Cursor
 
-jot works with [Claude Code](https://claude.com/claude-code), [OpenCode](https://opencode.ai) or [Cursor's CLI agent](https://cursor.com/cli) (`agent`). Pick one in **Settings → AI agent**, or with `jot config agent auto|claude|opencode|cursor`. **Auto** (the default) uses the first one installed, in that order. The agent is used by chat, `@jotai`, and the **Attach** and **Plan this →** buttons, which start `claude`, `opencode` or `agent` in the terminal.
+jot works with [Claude Code](https://claude.com/claude-code), [OpenCode](https://opencode.ai) or [Cursor's CLI agent](https://cursor.com/cli) (`agent`). Pick one in **Settings → AI agent**, or with `jot config agent auto|claude|opencode|cursor`. **Auto** (the default) uses the first one installed, in that order. The agent is used by the terminal's **✦** button, `@jotai`, and the **Attach** and **Plan this →** buttons, which start `claude`, `opencode` or `agent` in the terminal.
 
-**OpenCode / OpenRouter:** `npm i -g opencode-ai`, then `opencode auth login` to connect a model provider. To run models through [OpenRouter](https://openrouter.ai), choose OpenRouter in `opencode auth login` (or set `OPENROUTER_API_KEY`) and set the model in **Settings → OpenCode model**, or with `jot config opencode-model openrouter/anthropic/claude-sonnet-4.5`. OpenCode reads the same `.claude/skills/`, so `/jot-attach` and `/jot-plan` work there too. With OpenCode, chat's **Ask** mode is read-only (OpenCode can't pause for approval), and **Auto-edit** lets it edit files but not run commands.
+**OpenCode / OpenRouter:** `npm i -g opencode-ai`, then `opencode auth login` to connect a model provider. To run models through [OpenRouter](https://openrouter.ai), choose OpenRouter in `opencode auth login` (or set `OPENROUTER_API_KEY`) and set the model in **Settings → OpenCode model**, or with `jot config opencode-model openrouter/anthropic/claude-sonnet-4.5`. OpenCode reads the same `.claude/skills/`, so `/jot-attach` and `/jot-plan` work there too.
 
-**Cursor:** install the CLI with `curl https://cursor.com/install -fsS | bash` and sign in with `agent login` (older installs named it `cursor-agent`; jot finds either). Pick a model in **Settings → Cursor model** or with `jot config cursor-model sonnet-4.5`; leave it empty for Cursor's default. With Cursor, chat's **Ask** mode uses Cursor's read-only ask mode, and **Auto-edit** runs with `--force`, so edits apply and shell commands run unless Cursor's own permissions (`.cursor/cli.json`) deny them.
+**Cursor:** install the CLI with `curl https://cursor.com/install -fsS | bash` and sign in with `agent login` (older installs named it `cursor-agent`; jot finds either). Pick a model in **Settings → Cursor model** or with `jot config cursor-model sonnet-4.5`; leave it empty for Cursor's default.
 
-Each agent keeps its own model setting, so switching agents never hands one agent another's model id. Chat conversations don't carry over between agents: switching starts a fresh one.
+Each agent keeps its own model setting, so switching agents never hands one agent another's model id.
 
 ![Choosing the AI agent and its model in Settings](docs/screenshots/19-cursor-agent.png)
 
@@ -128,7 +127,7 @@ Each agent keeps its own model setting, so switching agents never hands one agen
   - Inline/block **LaTeX equations** (KaTeX) with live preview
   - Embedded **Excalidraw** diagram modal (click any diagram chip or "Edit in Excalidraw" to re-edit)
   - Image upload via picker, drag-and-drop, or clipboard paste
-- **Side-by-side Terminal & `/jot-attach`** — Real interactive PTY terminal right beside your jot so you can launch `claude` and run `/jot-attach <slug>` (or click **Attach** / **`/jot-attach`**) to pass the jot, its Excalidraw diagram semantics, and images into Claude Code as context.
+- **Agent terminals & `/jot-attach`** — Tabs of real interactive PTY terminals beside your jot, so you can run several agents and `/jot-attach <slug>` (or click **Attach** / **`/jot-attach`**) to pass the jot, its Excalidraw diagram semantics, and images into Claude Code as context.
 
 ## Desktop app
 
@@ -140,16 +139,17 @@ jot also ships as a desktop app for macOS, Windows and Linux, built with Electro
 | Windows *(experimental)* | `Jot-<version>-win-x64.exe` |
 | Linux | `Jot-<version>-linux-x86_64.AppImage` or `Jot-<version>-linux-amd64.deb` |
 
-- **Open a folder** (⌘O / Ctrl+O) to work in a project. If it has no `jots/` yet, jot offers to set it up, with OpenSpec too. Each project opens in its own window, and the app reopens your last project on launch.
-- **Everything is bundled.** The app includes OpenSpec and the Claude Code binary for the chat panel. The terminal gets an `openspec` command even if you never installed it. Your own `claude`, `git` and globally installed `openspec` are picked up from your shell's `PATH`.
-- **Chat** uses your existing Claude Code sign-in, as in the browser version.
+- **Start screen.** When you open the app, it asks whether to start a **New project** (⇧⌘N / Ctrl+Shift+N: choose or create its folder, and jot sets it up, with OpenSpec too if you like) or **Open project** (⌘O / Ctrl+O), and lists your recent projects. Opening a folder with no `jots/` yet offers to set it up. Each project opens in its own window.
+- **Everything is bundled.** The app includes OpenSpec and the Claude Code binary that `@jotai` uses. The terminal gets an `openspec` command even if you never installed it. Your own `claude`, `git` and globally installed `openspec` are picked up from your shell's `PATH`.
+
+![The start screen: new project or open one](docs/screenshots/21-start-screen.png)
 
 The builds aren't code-signed or notarized yet:
 
 - **macOS:** after dragging Jot to Applications, run `xattr -dr com.apple.quarantine /Applications/Jot.app` once. Or open Jot, then go to **System Settings → Privacy & Security** and click **Open Anyway**. (Right-click → Open no longer skips this check on macOS 15 and later.)
 - **Windows:** in SmartScreen, choose **More info → Run anyway**. The terminal uses PowerShell.
 
-The installers are large (around 200 MB) because each one includes the Claude Code binary that the chat panel runs.
+The installers are large (around 200 MB) because each one includes the Claude Code binary that `@jotai` runs.
 
 ### Building the desktop app
 
@@ -175,7 +175,7 @@ Running the workflow by hand (**Actions → Release desktop app → Run workflow
 - **Native build tools** (only needed if `node-pty` compiles from source on your platform):
   - **macOS:** Xcode Command Line Tools (`xcode-select --install`)
   - **Linux (Debian/Ubuntu):** `sudo apt install build-essential python3`
-- **An AI agent** *(optional)*: the **Claude Code CLI (`claude`)**, signed in, **OpenCode** (`npm i -g opencode-ai`, then `opencode auth login`; works with OpenRouter), or **Cursor's CLI agent** (`agent`, signed in with `agent login`). Used by chat, `@jotai`, `/jot-attach` and `/jot-plan`
+- **An AI agent** *(optional)*: the **Claude Code CLI (`claude`)**, signed in, **OpenCode** (`npm i -g opencode-ai`, then `opencode auth login`; works with OpenRouter), or **Cursor's CLI agent** (`agent`, signed in with `agent login`). Used by the agent terminals, `@jotai`, `/jot-attach` and `/jot-plan`
 
 [OpenSpec](https://github.com/Fission-AI/OpenSpec) (`@fission-ai/openspec`) is installed alongside jot as a dependency. jot uses an `openspec` already on your `PATH` if there is one, otherwise the bundled copy, and adds it to the terminal's `PATH`.
 

@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  MessageSquare,
   PanelLeft,
-  PanelRight,
-  PenTool,
   Settings,
   Terminal as TerminalIcon,
 } from "lucide-react";
@@ -20,7 +17,7 @@ import {
 import { extractReferencedDiagrams } from "@shared/wordCount";
 import { resolveJotLink } from "@shared/links";
 import { jotApi } from "@/lib/api";
-import { useDragResize, useLayoutState, type RightTab } from "@/lib/layout";
+import { useDragResize, useLayoutState } from "@/lib/layout";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -29,15 +26,12 @@ import { JotEditor, type JotEditorHandle } from "@/components/JotEditor";
 import type { AiCallbacks, AiRequest } from "@/components/MarkdownEditor";
 import { PlanEditor } from "@/components/PlanEditor";
 import { DiagramsPanel, diagramEmbed } from "@/components/DiagramsPanel";
-import { ChatPanel, type ChatSurfaceContext } from "@/components/ChatPanel";
-import type { ChatContext } from "@shared/chat";
 import { ExcalidrawModal } from "@/components/ExcalidrawModal";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { SnapshotButton } from "@/components/SnapshotButton";
-import { TerminalPane, type TerminalPaneHandle } from "@/components/TerminalPane";
+import { TerminalTabs, type TerminalTabsHandle } from "@/components/TerminalTabs";
 import { cn } from "@/lib/utils";
 
-const TERMINAL_STRIP_HEIGHT = 30;
 /** Set when running inside the jot desktop app (`?desktop=darwin|win32|linux`). */
 const DESKTOP_PLATFORM = new URLSearchParams(window.location.search).get("desktop");
 
@@ -83,7 +77,9 @@ export function App() {
   const [newPlanError, setNewPlanError] = useState<string | null>(null);
 
   const { layout, update, toggle, resize } = useLayoutState();
-  const terminalRef = useRef<TerminalPaneHandle | null>(null);
+  const terminalRef = useRef<TerminalTabsHandle | null>(null);
+  /** Terminals start the first time the Terminal tab is shown, then keep running. */
+  const [terminalsStarted, setTerminalsStarted] = useState(false);
   const editorRef = useRef<JotEditorHandle | null>(null);
 
   const activeSlug = view.kind === "jot" ? view.slug : null;
@@ -334,14 +330,39 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [view, isDirty, isSaving, title, body, handleSave]);
 
-  const runInTerminal = useCallback(
-    (command: string) => {
-      update({ terminalOpen: true });
-      // Let the drawer expand (and xterm fit) before typing into it
-      window.setTimeout(() => terminalRef.current?.sendClaudeCommand(command), 60);
+  const showTerminals = useCallback(() => {
+    update({ rightOpen: true });
+    setTerminalsStarted(true);
+  }, [update]);
+
+  /** Runs an agent command in the active terminal tab, once the terminals are on screen. */
+  const withTerminals = useCallback(
+    (run: (terminals: TerminalTabsHandle) => void) => {
+      showTerminals();
+      let tries = 0;
+      const attempt = () => {
+        if (terminalRef.current) run(terminalRef.current);
+        else if (tries++ < 40) window.setTimeout(attempt, 50);
+      };
+      // Let the sidebar open (and xterm fit) before typing into it
+      window.setTimeout(attempt, 60);
     },
-    [update]
+    [showTerminals]
   );
+
+  const runInTerminal = useCallback(
+    (command: string) => withTerminals((terminals) => terminals.runAgentCommand(command)),
+    [withTerminals]
+  );
+
+  const toggleTerminals = useCallback(() => {
+    if (layout.rightOpen) update({ rightOpen: false });
+    else showTerminals();
+  }, [layout.rightOpen, showTerminals, update]);
+
+  useEffect(() => {
+    if (layout.rightOpen) setTerminalsStarted(true);
+  }, [layout.rightOpen]);
 
   const handleAttachToTerminal = useCallback(async () => {
     const slug = await ensureSavedSlug();
@@ -389,25 +410,76 @@ export function App() {
 
   /* ---------------- keyboard shortcuts ---------------- */
 
+  /** The right sidebar, to tell whether a terminal has focus. */
+  const terminalsAsideRef = useRef<HTMLElement | null>(null);
+  /** Where the cursor was in the document before jumping to a terminal. */
+  const lastDocFocusRef = useRef<HTMLElement | null>(null);
+  const jotsRef = useRef(jots);
+  jotsRef.current = jots;
+
   useEffect(() => {
+    const terminalHasFocus = () => {
+      const active = document.activeElement;
+      return Boolean(active && terminalsAsideRef.current?.contains(active));
+    };
+    /** Back to the document, with the cursor where it was. */
+    const focusDocument = () => {
+      const last = lastDocFocusRef.current;
+      if (last && last.isConnected) last.focus();
+      else editorRef.current?.focus();
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (e.ctrlKey && e.code === "Backquote") {
+      // Ctrl (also on macOS) so they never clash with the browser's own tab shortcuts
+      if (e.ctrlKey && !e.metaKey && e.code === "Backquote") {
         e.preventDefault();
         e.stopPropagation();
-        toggle("terminalOpen");
+        if (e.shiftKey) {
+          withTerminals((terminals) => terminals.newTab());
+        } else if (terminalHasFocus()) {
+          focusDocument();
+        } else {
+          const active = document.activeElement;
+          lastDocFocusRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
+          withTerminals((terminals) => terminals.focus());
+        }
+        return;
+      }
+      // Ctrl+Shift+[ / ]: previous / next terminal tab, or jot, depending on where you are
+      if (e.ctrlKey && !e.metaKey && e.shiftKey && (e.code === "BracketLeft" || e.code === "BracketRight")) {
+        e.preventDefault();
+        e.stopPropagation();
+        const direction = e.code === "BracketLeft" ? -1 : 1;
+        if (terminalHasFocus()) {
+          terminalRef.current?.cycle(direction);
+          return;
+        }
+        const list = jotsRef.current;
+        if (list.length === 0) return;
+        const current = stateRef.current.view;
+        const index = current.kind === "jot" && current.slug ? list.findIndex((j) => j.slug === current.slug) : -1;
+        const next =
+          index < 0 ? list[direction === 1 ? 0 : list.length - 1] : list[(index + direction + list.length) % list.length];
+        void Promise.resolve(openJot(next.slug)).then(() => window.setTimeout(() => editorRef.current?.focus(), 150));
+        return;
+      }
+      // Ctrl+Shift+1…9: jump to terminal tab N
+      if (e.ctrlKey && !e.metaKey && e.shiftKey && /^Digit[1-9]$/.test(e.code)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const index = Number(e.code.slice(5)) - 1;
+        withTerminals((terminals) => {
+          terminals.select(index);
+          terminals.focus();
+        });
         return;
       }
       if (mod && e.code === "Backslash") {
         e.preventDefault();
         e.stopPropagation();
-        toggle(e.shiftKey ? "rightOpen" : "leftOpen");
-        return;
-      }
-      if (mod && e.shiftKey && e.key.toLowerCase() === "l") {
-        e.preventDefault();
-        e.stopPropagation();
-        update({ rightOpen: true, rightTab: "chat" });
+        if (e.shiftKey) toggleTerminals();
+        else toggle("leftOpen");
         return;
       }
       if (mod && e.key.toLowerCase() === "s" && stateRef.current.view.kind === "jot") {
@@ -418,13 +490,12 @@ export function App() {
     // Capture phase so shortcuts still work while xterm has focus
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [handleSave, toggle, update]);
+  }, [handleSave, toggle, update, toggleTerminals, withTerminals, openJot]);
 
   /* ---------------- resize handles ---------------- */
 
   const dragLeft = useDragResize("x", (start, delta) => resize("leftWidth", start + delta));
   const dragRight = useDragResize("x", (start, delta) => resize("rightWidth", start - delta));
-  const dragTerminal = useDragResize("y", (start, delta) => resize("terminalHeight", start - delta));
 
   /* ---------------- derived ---------------- */
 
@@ -443,23 +514,6 @@ export function App() {
   }, [view, jots]);
   const activePlan = view.kind === "plan" ? plans.find((p) => p.id === view.name) : undefined;
   const activeSpec = view.kind === "spec" ? specs.find((s) => s.name === view.name) : undefined;
-
-  /** What the chat sees: the open document, editor selection and embedded diagrams. */
-  const getChatContext = useCallback((): ChatContext => {
-    if (view.kind === "jot") {
-      return {
-        jot: view.slug ? { slug: view.slug, title: title || view.slug, dirty: isDirty } : undefined,
-        selection: editorRef.current?.getSelection() || undefined,
-        diagrams: liveDiagrams.length > 0 ? liveDiagrams : undefined,
-      };
-    }
-    return { plan: { name: activePlan?.name ?? view.name, path: view.path, status: activePlan?.status } };
-  }, [view, title, isDirty, liveDiagrams, activePlan]);
-
-  const chatView: ChatSurfaceContext["view"] =
-    view.kind === "jot"
-      ? { kind: "jot", slug: view.slug, title }
-      : { kind: view.kind, name: activePlan?.name ?? view.name, path: view.path };
 
   const breadcrumb =
     view.kind === "jot"
@@ -483,11 +537,6 @@ export function App() {
       </div>
     );
   }
-
-  const rightTabs: { id: RightTab; label: string; icon: typeof PenTool }[] = [
-    { id: "diagrams", label: "Diagrams", icon: PenTool },
-    { id: "chat", label: "Chat", icon: MessageSquare },
-  ];
 
   return (
     <div className="flex h-full flex-col bg-white text-stone-900">
@@ -514,15 +563,6 @@ export function App() {
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => toggle("terminalOpen")}
-            className={cn(headerBtn, layout.terminalOpen && "text-stone-800")}
-            title="Toggle terminal (Ctrl+`)"
-            aria-label="Toggle terminal"
-          >
-            <TerminalIcon className="h-4 w-4" />
-          </button>
           <SnapshotButton className={headerBtn} onSnapshot={() => setHistoryToken((n) => n + 1)} />
           <button
             type="button"
@@ -535,12 +575,12 @@ export function App() {
           </button>
           <button
             type="button"
-            onClick={() => toggle("rightOpen")}
+            onClick={toggleTerminals}
             className={cn(headerBtn, layout.rightOpen && "text-stone-800")}
-            title="Toggle right sidebar (⌘⇧\)"
-            aria-label="Toggle right sidebar"
+            title="Show or hide the agent terminals (⌘⇧\). Ctrl+` jumps between the document and the terminal"
+            aria-label="Toggle terminal"
           >
-            <PanelRight className="h-4 w-4" />
+            <TerminalIcon className="h-4 w-4" />
           </button>
         </div>
       </header>
@@ -580,6 +620,22 @@ export function App() {
                 onSelectSpec={openSpec}
                 onInitPlanner={() => void handleInitPlanner()}
                 initializingPlanner={initializingPlanner}
+                diagramCount={diagrams.length}
+                onNewDiagram={() => setDiagramModal({ open: true, name: null })}
+                renderDiagrams={(q) => (
+                  <DiagramsPanel
+                    embedded
+                    diagrams={q ? diagrams.filter((d) => d.name.toLowerCase().includes(q)) : diagrams}
+                    jots={jots}
+                    activeJotDiagrams={view.kind === "jot" ? liveDiagrams : []}
+                    canInsert={view.kind === "jot"}
+                    version={diagramVersion}
+                    onOpen={(name) => setDiagramModal({ open: true, name })}
+                    onInsert={(name) => editorRef.current?.insertAtCursor(`\n${diagramEmbed(name)}\n`)}
+                    onNew={() => setDiagramModal({ open: true, name: null })}
+                    onSelectJot={openJot}
+                  />
+                )}
               />
             </aside>
             <div
@@ -591,7 +647,7 @@ export function App() {
           </>
         )}
 
-        {/* Centre: document + terminal drawer */}
+        {/* Centre: the document */}
         <main className="flex min-w-0 flex-1 flex-col">
           <div className="min-h-0 flex-1">
             {loading ? (
@@ -679,87 +735,35 @@ export function App() {
             )}
           </div>
 
-          {/* Terminal drawer: minimised to a strip, never unmounted */}
-          {layout.terminalOpen && (
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              onMouseDown={(e) => dragTerminal(e, layout.terminalHeight)}
-              className="h-1 shrink-0 cursor-row-resize bg-stone-100 transition-colors hover:bg-amber-400"
-            />
-          )}
-          <div
-            style={{ height: layout.terminalOpen ? layout.terminalHeight : TERMINAL_STRIP_HEIGHT }}
-            className="shrink-0 overflow-hidden"
-          >
-            <TerminalPane
-              ref={terminalRef}
-              projectRoot={config?.projectRoot}
-              collapsed={!layout.terminalOpen}
-              onToggleCollapsed={() => toggle("terminalOpen")}
-            />
-          </div>
         </main>
 
-        {/* Right sidebar */}
-        {layout.rightOpen && (
-          <>
+        {/* Right sidebar: agent terminals. Stays mounted while closed, so they keep running */}
+        <>
             <div
               role="separator"
               aria-orientation="vertical"
               onMouseDown={(e) => dragRight(e, layout.rightWidth)}
-              className="-mr-0.5 hidden w-1 shrink-0 cursor-col-resize transition-colors hover:bg-amber-400 lg:block"
+              className={cn(
+                "-mr-0.5 hidden w-1 shrink-0 cursor-col-resize transition-colors hover:bg-amber-400",
+                layout.rightOpen && "lg:block"
+              )}
             />
             <aside
+              ref={terminalsAsideRef}
               style={{ width: layout.rightWidth }}
-              className="z-30 flex h-full shrink-0 flex-col border-l border-stone-200/70 bg-stone-50 max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:shadow-2xl"
+              className={cn(!layout.rightOpen && "hidden", "z-30 flex h-full shrink-0 flex-col border-l border-zinc-800 bg-[#0e1015] max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:shadow-2xl")}
             >
-              <div className="flex shrink-0 items-center gap-0.5 px-2 pt-2 pb-1">
-                {rightTabs.map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => update({ rightTab: id })}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                      layout.rightTab === id
-                        ? "bg-stone-200/70 text-stone-900"
-                        : "text-stone-500 hover:bg-stone-200/50 hover:text-stone-800"
-                    )}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <div className="min-h-0 flex-1">
-                {layout.rightTab === "diagrams" && (
-                  <DiagramsPanel
-                    diagrams={diagrams}
-                    jots={jots}
-                    activeJotDiagrams={view.kind === "jot" ? liveDiagrams : []}
-                    canInsert={view.kind === "jot"}
-                    version={diagramVersion}
-                    onOpen={(name) => setDiagramModal({ open: true, name })}
-                    onInsert={(name) => editorRef.current?.insertAtCursor(`\n${diagramEmbed(name)}\n`)}
-                    onNew={() => setDiagramModal({ open: true, name: null })}
-                    onSelectJot={openJot}
-                  />
-                )}
-                {/* Chat stays mounted so a running conversation survives tab switches */}
-                <div className={cn("h-full", layout.rightTab !== "chat" && "hidden")}>
-                  <ChatPanel
-                    projectRoot={config?.projectRoot}
-                    getContext={getChatContext}
-                    view={chatView}
-                    agent={agents?.active}
-                    agentModel={agents?.model}
-                  />
-                </div>
-              </div>
+              {/* Agent terminals: each tab is a running shell, kept alive while the sidebar is closed */}
+              {terminalsStarted && (
+                <TerminalTabs
+                  ref={terminalRef}
+                  projectRoot={config?.projectRoot}
+                  agent={agents?.active}
+                  visible={layout.rightOpen}
+                />
+              )}
             </aside>
-          </>
-        )}
+        </>
       </div>
 
       <ExcalidrawModal

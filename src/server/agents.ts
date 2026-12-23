@@ -47,7 +47,7 @@ export function getAgentStatus(
   const opencode = { installed: Boolean(findOnPath("opencode")) };
   const cursor = { installed: Boolean(findCursorAgent()) };
   // "auto": the first installed of Claude Code, OpenCode and Cursor, else Claude Code
-  // (chat still works then: the Agent SDK ships its own Claude Code)
+  // (@jotai still works then: the Agent SDK ships its own Claude Code)
   const active: AgentKind =
     setting !== "auto"
       ? setting
@@ -224,19 +224,6 @@ export function cursorText(event: CursorEvent): string {
     .filter((part) => part.type === "text" && typeof part.text === "string")
     .map((part) => part.text)
     .join("");
-}
-
-/** A Cursor tool call as a name and a short summary. */
-export function cursorTool(event: CursorEvent): { name: string; summary: string; isError: boolean } {
-  const [key, call] = Object.entries(event.tool_call ?? {})[0] ?? ["tool", undefined];
-  const args = call?.args ?? {};
-  const str = (v: unknown) => (typeof v === "string" ? v : "");
-  const name =
-    key === "function" ? str(call?.name) || "tool" : key.replace(/ToolCall$/, "").replace(/^./, (c) => c.toUpperCase());
-  const summary =
-    str(args.path) || str(args.command) || str(args.pattern) || str(args.globPattern) || str(args.query) || str(args.url);
-  const isError = Boolean(call?.result && ("error" in call.result || "failure" in call.result || "rejected" in call.result));
-  return { name, summary: summary.slice(0, 200), isError };
 }
 
 export function cursorErrorMessage(event: CursorEvent): string {
