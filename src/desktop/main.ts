@@ -149,7 +149,9 @@ function showWelcome(error?: string): void {
 
 async function handleWelcomeAction(url: string): Promise<void> {
   const parsed = new URL(url);
-  if (parsed.host === "open-folder") {
+  if (parsed.host === "new-project") {
+    await promptNewProject();
+  } else if (parsed.host === "open-folder") {
     await promptOpenFolder();
   } else if (parsed.host === "open-recent") {
     const target = parsed.searchParams.get("path");
@@ -160,7 +162,7 @@ async function handleWelcomeAction(url: string): Promise<void> {
 async function promptOpenFolder(): Promise<void> {
   const parent = BrowserWindow.getFocusedWindow();
   const options: Electron.OpenDialogOptions = {
-    title: "Open a project folder",
+    title: "Open a project",
     buttonLabel: "Open",
     properties: ["openDirectory", "createDirectory"],
   };
@@ -170,8 +172,31 @@ async function promptOpenFolder(): Promise<void> {
   }
 }
 
+/** Pick (or make) a folder for a new project, set jot up in it and open it. */
+async function promptNewProject(): Promise<void> {
+  const parent = BrowserWindow.getFocusedWindow();
+  const options: Electron.OpenDialogOptions = {
+    title: "Choose a folder for the new project",
+    message: "Choose an empty folder, or make one, for your new jot project.",
+    buttonLabel: "Create Project Here",
+    defaultPath: app.getPath("documents"),
+    properties: ["openDirectory", "createDirectory", "promptToCreate"],
+  };
+  const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+  const dir = !result.canceled ? result.filePaths[0] : undefined;
+  if (!dir) return;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (err) {
+    showWelcome(`Couldn't create ${dir}: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  // A folder that's already part of a jot project just opens it
+  await openProject(dir, { isNew: true });
+}
+
 /** Find the project's jots/ (walking up), or offer to set one up. */
-async function resolveProject(dir: string): Promise<ProjectPaths | null> {
+async function resolveProject(dir: string, isNew = false): Promise<ProjectPaths | null> {
   const existing = findExistingJotsProject(dir);
   if (existing) return existing;
 
@@ -179,10 +204,10 @@ async function resolveProject(dir: string): Promise<ProjectPaths | null> {
   const parent = welcomeWindow ?? BrowserWindow.getFocusedWindow();
   const options: Electron.MessageBoxOptions = {
     type: "question",
-    buttons: ["Set up jot", "Cancel"],
+    buttons: [isNew ? "Create Project" : "Set up jot", "Cancel"],
     defaultId: 0,
     cancelId: 1,
-    message: `Set up jot in “${path.basename(dir)}”?`,
+    message: isNew ? `Create a jot project in “${path.basename(dir)}”?` : `Set up jot in “${path.basename(dir)}”?`,
     detail: `This creates a jots/ folder and the /jot-attach and /jot-plan Claude Code skills in the project.`,
     ...(openspecAvailable ? { checkboxLabel: "Also set up OpenSpec for plans", checkboxChecked: true } : {}),
   };
@@ -203,10 +228,10 @@ async function resolveProject(dir: string): Promise<ProjectPaths | null> {
   return paths;
 }
 
-async function openProject(dir: string): Promise<void> {
+async function openProject(dir: string, opts: { isNew?: boolean } = {}): Promise<void> {
   let paths: ProjectPaths | null;
   try {
-    paths = await resolveProject(dir);
+    paths = await resolveProject(dir, opts.isNew);
   } catch (err) {
     showWelcome(`Couldn't open ${dir}: ${err instanceof Error ? err.message : String(err)}`);
     return;
@@ -262,7 +287,8 @@ function buildMenu(): void {
   const fileMenu: MenuItemConstructorOptions = {
     label: "File",
     submenu: [
-      { label: "Open Folder…", accelerator: "CmdOrCtrl+O", click: () => void promptOpenFolder() },
+      { label: "New Project…", accelerator: "CmdOrCtrl+Shift+N", click: () => void promptNewProject() },
+      { label: "Open Project…", accelerator: "CmdOrCtrl+O", click: () => void promptOpenFolder() },
       {
         label: "Open Recent",
         submenu: recent.length
@@ -331,6 +357,8 @@ function folderFromArgv(argv: string[]): string | null {
   for (const arg of argv.slice(app.isPackaged ? 1 : 2)) {
     if (arg.startsWith("-")) continue;
     const resolved = path.resolve(arg);
+    // Unpackaged (`electron .`), the app's own folder is an argument too
+    if (resolved === path.resolve(app.getAppPath())) continue;
     try {
       if (fs.statSync(resolved).isDirectory()) return resolved;
     } catch {
@@ -382,7 +410,8 @@ if (!app.requestSingleInstanceLock()) {
     installOpenSpecShim();
     buildMenu();
 
-    const target = folderFromArgv(process.argv) ?? readRecent()[0]?.path ?? null;
+    // Start by asking whether to make a new project or open one, unless a folder was passed in
+    const target = folderFromArgv(process.argv);
     if (target) {
       await openProject(target);
       if (projectWindows.size === 0 && !welcomeWindow) showWelcome();

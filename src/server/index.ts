@@ -29,7 +29,6 @@ import {
 import { createWorkspaceWatcher } from "./watcher.js";
 import { spawnShell } from "./pty.js";
 import { AGENT_LABEL, cursorAgentCommand, getAgentStatus, inlineWrite } from "./agents.js";
-import { attachChatServer } from "./chat.js";
 import { getSnapshotStatus, initRepo, jotAtVersion, jotHistory, restoreJot, takeSnapshot } from "../core/snapshot.js";
 import {
   isAgentSetting,
@@ -564,19 +563,8 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
   const wss = new WebSocketServer({ noServer: true });
   const activePtys = new Set<pty.IPty>();
 
-  const chat = attachChatServer({
-    projectRoot: paths.projectRoot,
-    isLocalOrigin,
-    getAgent: activeAgent,
-    getModel: agentModel,
-  });
-
   server.on("upgrade", (req, socket, head) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (reqUrl.pathname === "/ws/chat") {
-      chat.handleUpgrade(req, socket, head);
-      return;
-    }
     if (reqUrl.pathname !== "/ws/terminal") {
       socket.destroy();
       return;
@@ -749,7 +737,6 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     url,
     close: async () => {
       watcher.close();
-      chat.close();
       for (const term of activePtys) {
         try {
           term.kill();

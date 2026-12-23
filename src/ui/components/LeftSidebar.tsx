@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ClipboardList,
   FileText,
+  PenTool,
   Plus,
   Search,
   Sparkles,
@@ -33,6 +34,11 @@ interface LeftSidebarProps {
   onSelectSpec: (spec: SpecSummary) => void;
   onInitPlanner: () => void;
   initializingPlanner: boolean;
+  /** Number of diagrams in jots/diagrams/. */
+  diagramCount: number;
+  onNewDiagram: () => void;
+  /** The diagram cards, given the search text so they can be filtered too. */
+  renderDiagrams: (query: string) => ReactNode;
 }
 
 function Section({
@@ -141,6 +147,9 @@ export function LeftSidebar({
   onSelectSpec,
   onInitPlanner,
   initializingPlanner,
+  diagramCount,
+  onNewDiagram,
+  renderDiagrams,
 }: LeftSidebarProps) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
@@ -214,7 +223,7 @@ export function LeftSidebar({
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search jots & plans…"
+            placeholder="Search jots, plans & diagrams…"
             className="h-7 border-stone-200/80 bg-white/70 pl-8 text-xs shadow-none"
           />
         </div>
@@ -286,6 +295,24 @@ export function LeftSidebar({
               </div>
             );
           })}
+        </Section>
+
+        <Section
+          title="Diagrams"
+          icon={<PenTool className="h-3 w-3" />}
+          count={diagramCount}
+          action={
+            <button
+              type="button"
+              onClick={onNewDiagram}
+              className="rounded p-1 text-stone-400 hover:bg-stone-200 hover:text-stone-800"
+              title="New diagram"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          }
+        >
+          {renderDiagrams(q)}
         </Section>
 
         {showPlanner && (

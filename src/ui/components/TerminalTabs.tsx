@@ -190,8 +190,8 @@ export const TerminalTabs = forwardRef<TerminalTabsHandle, TerminalTabsProps>(fu
           type="button"
           onClick={() => addTab((pane) => pane.startAgent())}
           className={iconBtn}
-          title={`New ${agentName} session (in a new terminal)`}
-          aria-label={`New ${agentName} session`}
+          title={`New agent tab: starts your agent (${agentName}, set in Settings) in a new terminal`}
+          aria-label="New agent tab"
         >
           <Sparkles className="h-3.5 w-3.5 text-amber-400" />
         </button>
@@ -235,14 +235,14 @@ export const TerminalTabs = forwardRef<TerminalTabsHandle, TerminalTabsProps>(fu
                 onClick={() => addTab()}
                 className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
               >
-                <Plus className="h-3 w-3" /> Terminal
+                <Plus className="h-3 w-3" /> Shell
               </button>
               <button
                 type="button"
                 onClick={() => addTab((pane) => pane.startAgent())}
                 className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
               >
-                <Sparkles className="h-3 w-3 text-amber-400" /> {agentName}
+                <Sparkles className="h-3 w-3 text-amber-400" /> Agent
               </button>
             </div>
           </div>

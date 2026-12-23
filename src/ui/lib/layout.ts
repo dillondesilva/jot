@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type RightTab = "diagrams" | "chat" | "terminal";
-
 export interface LayoutState {
   leftOpen: boolean;
   rightOpen: boolean;
   leftWidth: number;
   rightWidth: number;
-  rightTab: RightTab;
 }
 
-const STORAGE_KEY = "jot.layout.v1";
+// v2: the right sidebar became agent terminals, so older widths and tabs don't carry over
+const STORAGE_KEY = "jot.layout.v2";
 
 export const LAYOUT_LIMITS = {
   leftWidth: { min: 200, max: 420 },
@@ -25,10 +23,10 @@ function defaultLayout(): LayoutState {
   const narrow = isNarrowViewport();
   return {
     leftOpen: !narrow,
-    rightOpen: !narrow,
+    // The terminals open on demand (Ctrl+`, or Attach / Plan this)
+    rightOpen: false,
     leftWidth: 260,
-    rightWidth: 380,
-    rightTab: "diagrams",
+    rightWidth: 480,
   };
 }
 
@@ -49,9 +47,6 @@ function loadLayout(): LayoutState {
       merged.leftOpen = false;
       merged.rightOpen = false;
     }
-    if (!["diagrams", "chat", "terminal"].includes(merged.rightTab)) {
-      merged.rightTab = "diagrams";
-    }
     return merged;
   } catch {
     return fallback;
@@ -60,7 +55,7 @@ function loadLayout(): LayoutState {
 
 /**
  * Obsidian-style workspace layout (left sidebar, centred document, right
- * sidebar with diagrams, chat and terminal tabs), persisted to localStorage so the
+ * sidebar of agent terminals), persisted to localStorage so the
  * workspace reopens the way it was left.
  */
 export function useLayoutState() {
