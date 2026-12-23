@@ -30,6 +30,8 @@ export interface TerminalPaneHandle {
 export type ConnectionState = "connecting" | "connected" | "disconnected";
 
 interface TerminalPaneProps {
+  /** Folder the shell starts in (a plan's worktree); the project folder when unset. */
+  cwd?: string;
   /** Hidden panes keep their shell running; only the active one is shown. */
   active?: boolean;
   /** Called with what's in the foreground (the shell, `claude`, `opencode`…). */
@@ -38,7 +40,7 @@ interface TerminalPaneProps {
 }
 
 export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
-  function TerminalPane({ active = true, onTitle, onStatus }, ref) {
+  function TerminalPane({ cwd, active = true, onTitle, onStatus }, ref) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const termRef = useRef<Terminal | null>(null);
     const fitRef = useRef<FitAddon | null>(null);
@@ -130,7 +132,9 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       const setStatus = (status: ConnectionState) => callbacks.current.onStatus?.(status);
       setStatus("connecting");
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws/terminal`);
+      const ws = new WebSocket(
+        `${protocol}//${window.location.host}/ws/terminal${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`
+      );
       wsRef.current = ws;
 
       const sendResize = () => {

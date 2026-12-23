@@ -9,6 +9,11 @@ export interface TerminalTabsHandle {
   runAgentCommand: (command: string) => void;
   /** Open a new terminal tab, optionally starting the agent in it. */
   newTab: (startAgent?: boolean) => void;
+  /**
+   * Start the agent on a command in a tab for this folder (a plan's worktree),
+   * switching to that tab instead if one is already open there.
+   */
+  runInFolder: (cwd: string, label: string, command: string) => void;
   /** Focus the active terminal, opening one if there's none. */
   focus: () => void;
   /** Switch to the previous (-1) or next (1) tab, wrapping around. */
@@ -30,12 +35,17 @@ interface TabState {
   number: number;
   title: string;
   status: ConnectionState;
+  /** Folder the shell runs in, when it isn't the project (a plan's worktree). */
+  cwd?: string;
+  /** Fixed name for the tab (the plan it's building). */
+  label?: string;
 }
 
 /** Process names that mean the tab is just sitting at a shell prompt. */
 const SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "powershell.exe", "pwsh.exe", "cmd.exe", "login"]);
 
 function tabLabel(tab: TabState): string {
+  if (tab.label) return tab.label;
   if (!tab.title || SHELLS.has(tab.title)) return `Terminal ${tab.number}`;
   return tab.title;
 }
@@ -66,8 +76,8 @@ export const TerminalTabs = forwardRef<TerminalTabsHandle, TerminalTabsProps>(fu
   }, []);
 
   const addTab = useCallback(
-    (then?: (pane: TerminalPaneHandle) => void) => {
-      const tab = makeTab();
+    (then?: (pane: TerminalPaneHandle) => void, extra?: Pick<TabState, "cwd" | "label">) => {
+      const tab = { ...makeTab(), ...extra };
       setTabs((prev) => [...prev, tab]);
       setActiveId(tab.id);
       if (then) pending.current.set(tab.id, then);
@@ -111,6 +121,15 @@ export const TerminalTabs = forwardRef<TerminalTabsHandle, TerminalTabsProps>(fu
       },
       newTab(startAgent = false) {
         addTab(startAgent ? (pane) => pane.startAgent() : undefined);
+      },
+      runInFolder(cwd: string, label: string, command: string) {
+        const existing = tabsRef.current.find((t) => t.cwd === cwd);
+        if (existing) {
+          setActiveId(existing.id);
+          withPane(existing.id, (pane) => pane.focus());
+          return;
+        }
+        addTab((pane) => pane.sendClaudeCommand(command), { cwd, label });
       },
       focus() {
         const current = tabsRef.current.find((t) => t.id === activeRef.current);
@@ -161,7 +180,13 @@ export const TerminalTabs = forwardRef<TerminalTabsHandle, TerminalTabsProps>(fu
               onAuxClick={(e) => {
                 if (e.button === 1) closeTab(tab.id);
               }}
-              title={projectRoot ? `${tabLabel(tab)} · ${projectRoot}` : tabLabel(tab)}
+              title={
+                tab.cwd
+                  ? `${tabLabel(tab)}: building in its own worktree · ${tab.cwd}`
+                  : projectRoot
+                    ? `${tabLabel(tab)} · ${projectRoot}`
+                    : tabLabel(tab)
+              }
               className={cn(
                 "group flex h-7 max-w-[130px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md pl-2 pr-0.5 text-xs transition-colors",
                 tab.id === activeId ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
@@ -233,6 +258,7 @@ export const TerminalTabs = forwardRef<TerminalTabsHandle, TerminalTabsProps>(fu
         {tabs.map((tab) => (
           <TerminalPane
             key={tab.id}
+            cwd={tab.cwd}
             ref={(pane) => {
               if (!pane) return;
               panes.current.set(tab.id, pane);

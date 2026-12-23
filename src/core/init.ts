@@ -42,7 +42,11 @@ export function initJotProject(startDir: string): InitResult {
       });
       createdPaths.push(existing.configPath);
     }
-    if (!fs.existsSync(existing.skillPath) || !fs.existsSync(siblingSkillPath(existing.skillPath, "jot-plan"))) {
+    if (
+      !fs.existsSync(existing.skillPath) ||
+      !fs.existsSync(siblingSkillPath(existing.skillPath, "jot-plan")) ||
+      !fs.existsSync(siblingSkillPath(existing.skillPath, "jot-apply"))
+    ) {
       writeJotAttachSkill(existing.skillPath);
       createdPaths.push(existing.skillPath);
     }

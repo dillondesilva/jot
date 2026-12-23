@@ -355,6 +355,43 @@ export function App() {
     [withTerminals]
   );
 
+  /** Apply: build the plan in its own worktree and branch, with the agent opening a PR when done. */
+  const applyPlan = useCallback(
+    async (name: string) => {
+      try {
+        const wt = await jotApi.applyPlan(name);
+        withTerminals((terminals) => terminals.runInFolder(wt.projectDir, name, wt.command));
+        void refreshPlans();
+      } catch (err) {
+        window.alert(err instanceof Error ? err.message : "Couldn't start building the plan.");
+      }
+    },
+    [withTerminals, refreshPlans]
+  );
+
+  /** Archive: for a plan built in a worktree, only once its PR is merged; then the worktree goes too. */
+  const archivePlan = useCallback(
+    async (name: string) => {
+      const plan = plans.find((p) => p.name === name && p.status !== "archived");
+      if (plan?.worktree) {
+        const ok = window.confirm(
+          `Archive "${name}"?\n\nDo this once its pull request (branch ${plan.worktree.branch}) is merged and pulled into this checkout. ` +
+            `jot will remove its worktree, keeping the branch, then archive the change here.`
+        );
+        if (!ok) return;
+        try {
+          await jotApi.removePlanWorktree(name);
+        } catch (err) {
+          window.alert(err instanceof Error ? err.message : "Couldn't remove the plan's worktree.");
+          return;
+        }
+        void refreshPlans();
+      }
+      runInTerminal(`/openspec-archive-change ${name}`);
+    },
+    [plans, refreshPlans, runInTerminal]
+  );
+
   const toggleTerminals = useCallback(() => {
     if (layout.rightOpen) update({ rightOpen: false });
     else showTerminals();
@@ -729,8 +766,8 @@ export function App() {
                   const plan = plans.find((p) => p.id === id);
                   if (plan) openPlan(plan);
                 }}
-                onApply={(name) => runInTerminal(`/openspec-apply-change ${name}`)}
-                onArchive={(name) => runInTerminal(`/openspec-archive-change ${name}`)}
+                onApply={(name) => void applyPlan(name)}
+                onArchive={(name) => void archivePlan(name)}
               />
             )}
           </div>
