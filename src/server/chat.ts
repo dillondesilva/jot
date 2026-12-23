@@ -5,13 +5,30 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { query, type CanUseTool, type PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import type { ChatClientMessage, ChatContext, ChatServerMessage } from "../shared/chat.js";
 import type { AgentKind } from "../shared/types.js";
-import { openCodeErrorMessage, runOpenCode } from "./agents.js";
+import { cursorErrorMessage, cursorText, cursorTool, openCodeErrorMessage, runCursor, runOpenCode } from "./agents.js";
 
 export interface ChatServerOptions {
   projectRoot: string;
   isLocalOrigin: (origin: string | undefined) => boolean;
   /** Which agent answers: read for every message, so a settings change applies to the next one. */
   getAgent: () => AgentKind;
+  /** Model override for OpenCode or Cursor ("" for the agent's default). */
+  getModel?: () => string;
+}
+
+/**
+ * Chat session ids are kept by the UI and sent back to resume. Each agent's are
+ * told apart so a switch of agent starts afresh: OpenCode's start with "ses_",
+ * Cursor's are stored with a "cursor:" prefix, and the rest are Claude Code's.
+ */
+const CURSOR_SESSION_PREFIX = "cursor:";
+function sessionFor(agent: AgentKind, sessionId: string | null | undefined): string | undefined {
+  if (!sessionId) return undefined;
+  if (agent === "opencode") return sessionId.startsWith("ses_") ? sessionId : undefined;
+  if (agent === "cursor") {
+    return sessionId.startsWith(CURSOR_SESSION_PREFIX) ? sessionId.slice(CURSOR_SESSION_PREFIX.length) : undefined;
+  }
+  return sessionId.startsWith("ses_") || sessionId.startsWith(CURSOR_SESSION_PREFIX) ? undefined : sessionId;
 }
 
 /** Appended to Claude Code's own system prompt so the agent knows where it is running. */
@@ -97,8 +114,7 @@ export function attachChatServer(options: ChatServerOptions) {
       const turnId = msg.turnId;
       const abort = new AbortController();
       turn = { id: turnId, abort };
-      // OpenCode session ids start with "ses_"; anything else came from Claude Code before a switch
-      let sessionId = msg.sessionId?.startsWith("ses_") ? msg.sessionId : null;
+      let sessionId = sessionFor("opencode", msg.sessionId) ?? null;
       let sawText = false;
       let failure: string | null = null;
       try {
@@ -110,12 +126,13 @@ export function attachChatServer(options: ChatServerOptions) {
               : "You're in Auto-edit mode: you can edit files, but not run shell commands."
           }\n\n${buildPrompt(msg.text, msg.context)}`,
           sessionId,
+          model: options.getModel?.() || undefined,
           permission: { edit: msg.mode === "auto-edit" ? "allow" : "deny", bash: "deny" },
           signal: abort.signal,
           onEvent: (event) => {
             if (event.sessionID && event.sessionID !== sessionId) {
               sessionId = event.sessionID;
-              send({ type: "session", turnId, sessionId, model: "OpenCode" });
+              send({ type: "session", turnId, sessionId, model: options.getModel?.() || "OpenCode" });
             }
             if (event.type === "text" && event.part?.text) {
               send({ type: "text-delta", turnId, text: (sawText ? "\n\n" : "") + event.part.text });
@@ -151,8 +168,97 @@ export function attachChatServer(options: ChatServerOptions) {
       }
     };
 
+    /**
+     * Cursor turn: `agent --print --output-format stream-json`. Like OpenCode it can't stop
+     * to ask, so Ask mode uses Cursor's read-only ask mode and Auto-edit runs with --force.
+     */
+    const runCursorTurn = async (msg: Extract<ChatClientMessage, { type: "send" }>) => {
+      const turnId = msg.turnId;
+      const abort = new AbortController();
+      turn = { id: turnId, abort };
+      const resumeId = sessionFor("cursor", msg.sessionId);
+      let chatId: string | null = resumeId ?? null;
+      let sawText = false;
+      let failure: string | null = null;
+      let isError = false;
+      const started = new Set<string>();
+      const finished = new Set<string>();
+      try {
+        await runCursor({
+          cwd: options.projectRoot,
+          prompt: `${resumeId ? "" : `${JOT_SYSTEM_APPEND}\n\n`}${
+            msg.mode === "ask"
+              ? "You're in Ask mode: you can read files but not change them or run commands. If a change is needed, describe it and suggest switching to Auto-edit."
+              : "You're in Auto-edit mode: you can edit files. Only run shell commands when the user asks for it."
+          }\n\n${buildPrompt(msg.text, msg.context)}`,
+          sessionId: resumeId,
+          model: options.getModel?.() || undefined,
+          mode: msg.mode === "auto-edit" ? "edit" : "ask",
+          signal: abort.signal,
+          onEvent: (event) => {
+            if (event.session_id && event.session_id !== chatId) {
+              chatId = event.session_id;
+              send({ type: "session", turnId, sessionId: CURSOR_SESSION_PREFIX + chatId, model: event.model || "Cursor" });
+            } else if (event.type === "system" && event.subtype === "init" && event.model && chatId) {
+              send({ type: "session", turnId, sessionId: CURSOR_SESSION_PREFIX + chatId, model: event.model });
+            }
+            if (event.type === "assistant") {
+              const text = cursorText(event);
+              if (text) {
+                send({ type: "text-delta", turnId, text: (sawText ? "\n\n" : "") + text });
+                sawText = true;
+              }
+            } else if (event.type === "tool_call") {
+              const id = event.call_id ?? crypto.randomUUID();
+              const tool = cursorTool(event);
+              if (!started.has(id)) {
+                started.add(id);
+                send({ type: "tool", turnId, toolUseId: id, name: tool.name, summary: tool.summary });
+              }
+              if (event.subtype === "completed" && !finished.has(id)) {
+                finished.add(id);
+                send({ type: "tool-done", turnId, toolUseId: id, isError: tool.isError });
+              }
+            } else if (event.type === "result") {
+              isError = Boolean(event.is_error);
+              if (isError) failure = cursorErrorMessage(event);
+              else if (!sawText && typeof event.result === "string" && event.result.trim()) {
+                send({ type: "text-delta", turnId, text: event.result });
+                sawText = true;
+              }
+            } else if (event.type === "error") {
+              failure = cursorErrorMessage(event);
+            }
+          },
+        });
+        // Close any tool the stream didn't report as finished
+        for (const id of started) if (!finished.has(id)) send({ type: "tool-done", turnId, toolUseId: id, isError: false });
+        if (abort.signal.aborted) send({ type: "done", turnId, isError: false, interrupted: true });
+        else if (failure) send({ type: "error", turnId, message: `Cursor: ${failure}` });
+        else
+          send({
+            type: "done",
+            turnId,
+            sessionId: chatId ? CURSOR_SESSION_PREFIX + chatId : undefined,
+            isError,
+          });
+      } catch (err) {
+        if (abort.signal.aborted) send({ type: "done", turnId, isError: false, interrupted: true });
+        else
+          send({
+            type: "error",
+            turnId,
+            message: failure ? `Cursor: ${failure}` : err instanceof Error ? err.message : String(err),
+          });
+      } finally {
+        if (turn?.id === turnId) turn = null;
+      }
+    };
+
     const runTurn = async (msg: Extract<ChatClientMessage, { type: "send" }>) => {
-      if (options.getAgent() === "opencode") return runOpenCodeTurn(msg);
+      const agent = options.getAgent();
+      if (agent === "opencode") return runOpenCodeTurn(msg);
+      if (agent === "cursor") return runCursorTurn(msg);
       const turnId = msg.turnId;
       const abort = new AbortController();
       turn = { id: turnId, abort };
@@ -173,7 +279,7 @@ export function attachChatServer(options: ChatServerOptions) {
           prompt: buildPrompt(msg.text, msg.context),
           options: {
             cwd: options.projectRoot,
-            resume: msg.sessionId && !msg.sessionId.startsWith("ses_") ? msg.sessionId : undefined,
+            resume: sessionFor("claude", msg.sessionId),
             includePartialMessages: true,
             settingSources: ["user", "project", "local"],
             systemPrompt: { type: "preset", preset: "claude_code", append: JOT_SYSTEM_APPEND },

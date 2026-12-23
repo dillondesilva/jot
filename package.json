@@ -1,6 +1,6 @@
 {
   "name": "jot-cli",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Minimal markdown jots with Excalidraw diagrams, equations, images, and a side-by-side Claude Code terminal",
   "type": "module",
   "main": "dist/server/desktop/main.js",

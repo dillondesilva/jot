@@ -2,8 +2,23 @@ export const DEFAULT_PORT = 4721;
 
 export type PlannerKind = "openspec" | "none";
 /** Which coding agent jot drives: the terminal buttons, chat and @jotai. "auto" picks one that's installed. */
-export type AgentSetting = "auto" | "claude" | "opencode";
-export type AgentKind = "claude" | "opencode";
+export type AgentSetting = "auto" | "claude" | "opencode" | "cursor";
+export type AgentKind = "claude" | "opencode" | "cursor";
+export const AGENT_SETTINGS: readonly AgentSetting[] = ["auto", "claude", "opencode", "cursor"];
+export const AGENT_NAMES: Record<AgentKind, string> = { claude: "Claude Code", opencode: "OpenCode", cursor: "Cursor" };
+
+/** A model id for `--model`: empty (the agent's default) or e.g. `openrouter/anthropic/claude-sonnet-4.5`. */
+export function isValidModel(value: string): boolean {
+  return value === "" || (value.length <= 200 && /^[\w.:/@+-]+$/.test(value));
+}
+
+/** The config key holding each agent's model (Claude Code has none: it picks its own). */
+export const MODEL_KEYS = { opencode: "opencodeModel", cursor: "cursorModel" } as const;
+export type ModelKey = (typeof MODEL_KEYS)[keyof typeof MODEL_KEYS];
+
+export function isAgentSetting(value: unknown): value is AgentSetting {
+  return typeof value === "string" && (AGENT_SETTINGS as readonly string[]).includes(value);
+}
 
 export interface AgentStatus {
   /** The agent jot uses right now (the setting, with "auto" resolved). */
@@ -11,6 +26,10 @@ export interface AgentStatus {
   setting: AgentSetting;
   claude: { installed: boolean };
   opencode: { installed: boolean };
+  /** Cursor's CLI agent (`agent`, formerly `cursor-agent`). */
+  cursor: { installed: boolean };
+  /** The model the active agent is set to use (OpenCode or Cursor only), if one is set. */
+  model?: string;
 }
 
 export interface JotConfig {
@@ -18,6 +37,13 @@ export interface JotConfig {
   /** Planning tool shown alongside jots. Defaults to OpenSpec. */
   planner: PlannerKind;
   agent: AgentSetting;
+  /**
+   * Model for OpenCode, passed as `--model`: `provider/model`, e.g.
+   * `openrouter/anthropic/claude-sonnet-4.5` for OpenRouter. Empty means OpenCode's default.
+   */
+  opencodeModel: string;
+  /** Model for Cursor's agent, passed as `--model` (e.g. `sonnet-4.5`). Empty means Cursor's default. */
+  cursorModel: string;
 }
 
 export interface JotConfigResponse {

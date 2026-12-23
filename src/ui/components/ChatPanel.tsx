@@ -17,7 +17,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type { AgentKind } from "@shared/types";
+import { AGENT_NAMES, type AgentKind } from "@shared/types";
 import type { ChatClientMessage, ChatContext, ChatMode, ChatServerMessage } from "@shared/chat";
 import { cn } from "@/lib/utils";
 
@@ -63,6 +63,8 @@ interface ChatPanelProps extends ChatSurfaceContext {
   queuedPrompt?: { id: number; text: string } | null;
   /** Which agent answers. */
   agent?: AgentKind;
+  /** Model override OpenCode or Cursor use, if one is set. */
+  agentModel?: string;
 }
 
 const autoGrowStyle = { fieldSizing: "content" } as CSSProperties;
@@ -169,9 +171,9 @@ function relPath(path: string, projectRoot?: string) {
 
 /* ---------------- component ---------------- */
 
-export function ChatPanel({ projectRoot, getContext, view, queuedPrompt, agent = "claude" }: ChatPanelProps) {
-  const agentName = agent === "opencode" ? "OpenCode" : "Claude Code";
-  const shortName = agent === "opencode" ? "OpenCode" : "Claude";
+export function ChatPanel({ projectRoot, getContext, view, queuedPrompt, agent = "claude", agentModel }: ChatPanelProps) {
+  const agentName = AGENT_NAMES[agent];
+  const shortName = agent === "claude" ? "Claude" : agentName;
   const [chat, setChat] = useState<PersistedChat>(() => loadChat(projectRoot));
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<ChatMode>(
@@ -414,7 +416,8 @@ export function ChatPanel({ projectRoot, getContext, view, queuedPrompt, agent =
             className={cn("h-1.5 w-1.5 shrink-0 rounded-full", connected ? "bg-emerald-500" : "bg-stone-300")}
             title={connected ? "Connected" : "Connecting…"}
           />
-          <span className="truncate font-mono">{agent === "opencode" ? "OpenCode" : (model ?? "Claude Code")}</span>
+          <span className="truncate font-mono">{agent === "claude" ? (model ?? "Claude Code") : agentModel ? `${agentName} · ${agentModel}` : agentName}
+          </span>
         </div>
         <div className="flex items-center gap-1">
           <div className="inline-flex rounded-md border border-stone-200 bg-white p-0.5 text-[11px]">
@@ -654,7 +657,11 @@ export function ChatPanel({ projectRoot, getContext, view, queuedPrompt, agent =
                 ? mode === "ask"
                   ? "Read-only: switch to Auto-edit to allow edits"
                   : "Edits apply automatically · no commands"
-                : mode === "ask"
+                : agent === "cursor"
+                  ? mode === "ask"
+                    ? "Read-only: switch to Auto-edit to allow edits"
+                    : "Edits and allowed commands run automatically"
+                  : mode === "ask"
                   ? "Asks before edits & commands"
                   : "Edits apply automatically"}
             </span>

@@ -38,7 +38,7 @@ export const jotApi = {
   },
 
   updateConfig(
-    patch: { planner?: "openspec" | "none"; agent?: AgentSetting },
+    patch: { planner?: "openspec" | "none"; agent?: AgentSetting; opencodeModel?: string; cursorModel?: string },
     scope: "project" | "system" | "both" = "project"
   ): Promise<JotConfigResponse> {
     return requestJson<JotConfigResponse>("/api/config", {
