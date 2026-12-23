@@ -14,12 +14,15 @@ The web studio is laid out like an Obsidian vault:
 | **Centre** | The open jot or OpenSpec change as a full page (edit or reading view). Changes show proposal, design, tasks and spec deltas, **read-only unless you unlock them** |
 | **Right sidebar** | **Agent terminals**: tabs of real shells, one per agent session, so you can run several side by side. Hidden tabs (and a closed sidebar) keep running |
 
-Keyboard shortcuts (`Mod` is ⌘ on macOS, Ctrl elsewhere):
+Keyboard shortcuts (`Mod` is ⌘ on macOS, Ctrl elsewhere; the `Ctrl` ones are Ctrl on macOS too, so they never clash with your browser's tab shortcuts or take a key your agent uses):
 
 | Shortcut | Action |
 |----------|--------|
-| ``Ctrl+` `` or `Mod+Shift+\` | Show or hide the agent terminals |
+| ``Ctrl+` `` | Jump between the document and the agent terminal (back to where your cursor was) |
+| `Ctrl+Shift+[` / `Ctrl+Shift+]` | Previous / next: terminal tab when you're in a terminal, jot when you're in the document |
+| `Ctrl+Shift+1…9` | Jump to terminal tab 1–9 |
 | ``Ctrl+Shift+` `` | New terminal tab |
+| `Mod+Shift+\` | Show or hide the agent terminals |
 | `Mod+\` | Toggle the left sidebar |
 | `Mod+E` | Switch between editing and reading view |
 | `[[` | Link another jot (autocomplete) |

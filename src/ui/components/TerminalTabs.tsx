@@ -9,6 +9,12 @@ export interface TerminalTabsHandle {
   runAgentCommand: (command: string) => void;
   /** Open a new terminal tab, optionally starting the agent in it. */
   newTab: (startAgent?: boolean) => void;
+  /** Focus the active terminal, opening one if there's none. */
+  focus: () => void;
+  /** Switch to the previous (-1) or next (1) tab, wrapping around. */
+  cycle: (direction: 1 | -1) => void;
+  /** Switch to the tab at this position (0-based), if there is one. */
+  select: (index: number) => void;
 }
 
 interface TerminalTabsProps {
@@ -105,6 +111,22 @@ export const TerminalTabs = forwardRef<TerminalTabsHandle, TerminalTabsProps>(fu
       },
       newTab(startAgent = false) {
         addTab(startAgent ? (pane) => pane.startAgent() : undefined);
+      },
+      focus() {
+        const current = tabsRef.current.find((t) => t.id === activeRef.current);
+        if (current) withPane(current.id, (pane) => pane.focus());
+        else addTab((pane) => pane.focus());
+      },
+      cycle(direction) {
+        const list = tabsRef.current;
+        if (list.length === 0) return;
+        const index = list.findIndex((t) => t.id === activeRef.current);
+        const next = list[(index + direction + list.length) % list.length];
+        setActiveId(next.id);
+      },
+      select(index) {
+        const tab = tabsRef.current[index];
+        if (tab) setActiveId(tab.id);
       },
     }),
     [addTab, withPane]

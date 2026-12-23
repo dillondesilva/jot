@@ -410,14 +410,69 @@ export function App() {
 
   /* ---------------- keyboard shortcuts ---------------- */
 
+  /** The right sidebar, to tell whether a terminal has focus. */
+  const terminalsAsideRef = useRef<HTMLElement | null>(null);
+  /** Where the cursor was in the document before jumping to a terminal. */
+  const lastDocFocusRef = useRef<HTMLElement | null>(null);
+  const jotsRef = useRef(jots);
+  jotsRef.current = jots;
+
   useEffect(() => {
+    const terminalHasFocus = () => {
+      const active = document.activeElement;
+      return Boolean(active && terminalsAsideRef.current?.contains(active));
+    };
+    /** Back to the document, with the cursor where it was. */
+    const focusDocument = () => {
+      const last = lastDocFocusRef.current;
+      if (last && last.isConnected) last.focus();
+      else editorRef.current?.focus();
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (e.ctrlKey && e.code === "Backquote") {
+      // Ctrl (also on macOS) so they never clash with the browser's own tab shortcuts
+      if (e.ctrlKey && !e.metaKey && e.code === "Backquote") {
         e.preventDefault();
         e.stopPropagation();
-        if (e.shiftKey) withTerminals((terminals) => terminals.newTab());
-        else toggleTerminals();
+        if (e.shiftKey) {
+          withTerminals((terminals) => terminals.newTab());
+        } else if (terminalHasFocus()) {
+          focusDocument();
+        } else {
+          const active = document.activeElement;
+          lastDocFocusRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
+          withTerminals((terminals) => terminals.focus());
+        }
+        return;
+      }
+      // Ctrl+Shift+[ / ]: previous / next terminal tab, or jot, depending on where you are
+      if (e.ctrlKey && !e.metaKey && e.shiftKey && (e.code === "BracketLeft" || e.code === "BracketRight")) {
+        e.preventDefault();
+        e.stopPropagation();
+        const direction = e.code === "BracketLeft" ? -1 : 1;
+        if (terminalHasFocus()) {
+          terminalRef.current?.cycle(direction);
+          return;
+        }
+        const list = jotsRef.current;
+        if (list.length === 0) return;
+        const current = stateRef.current.view;
+        const index = current.kind === "jot" && current.slug ? list.findIndex((j) => j.slug === current.slug) : -1;
+        const next =
+          index < 0 ? list[direction === 1 ? 0 : list.length - 1] : list[(index + direction + list.length) % list.length];
+        void Promise.resolve(openJot(next.slug)).then(() => window.setTimeout(() => editorRef.current?.focus(), 150));
+        return;
+      }
+      // Ctrl+Shift+1…9: jump to terminal tab N
+      if (e.ctrlKey && !e.metaKey && e.shiftKey && /^Digit[1-9]$/.test(e.code)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const index = Number(e.code.slice(5)) - 1;
+        withTerminals((terminals) => {
+          terminals.select(index);
+          terminals.focus();
+        });
         return;
       }
       if (mod && e.code === "Backslash") {
@@ -435,7 +490,7 @@ export function App() {
     // Capture phase so shortcuts still work while xterm has focus
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [handleSave, toggle, update, toggleTerminals, withTerminals]);
+  }, [handleSave, toggle, update, toggleTerminals, withTerminals, openJot]);
 
   /* ---------------- resize handles ---------------- */
 
@@ -522,7 +577,7 @@ export function App() {
             type="button"
             onClick={toggleTerminals}
             className={cn(headerBtn, layout.rightOpen && "text-stone-800")}
-            title="Toggle agent terminals (Ctrl+` or ⌘⇧\)"
+            title="Show or hide the agent terminals (⌘⇧\). Ctrl+` jumps between the document and the terminal"
             aria-label="Toggle terminal"
           >
             <TerminalIcon className="h-4 w-4" />
@@ -694,6 +749,7 @@ export function App() {
               )}
             />
             <aside
+              ref={terminalsAsideRef}
               style={{ width: layout.rightWidth }}
               className={cn(!layout.rightOpen && "hidden", "z-30 flex h-full shrink-0 flex-col border-l border-zinc-800 bg-[#0e1015] max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:shadow-2xl")}
             >
