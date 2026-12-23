@@ -1,8 +1,14 @@
 # jot
 
-A combined CLI and minimal web studio for writing short technical markdown notes (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with tabs of live agent terminals beside your notes and `@jotai` (Claude Code, OpenCode with any provider including OpenRouter, or Cursor's agent), and the `/jot-attach` and `/jot-plan` agent skills.
+A combined CLI and minimal web studio for writing short technical stories (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with tabs of live agent terminals beside your notes and `@jotai` (Claude Code, OpenCode with any provider including OpenRouter, or Cursor's agent), and the `/jot-attach` and `/jot-plan` agent skills.
 
 ![jot studio: jots and diagrams on the left, the jot in the centre, agent terminals on the right](docs/screenshots/20-terminal-tabs.png)
+
+## Why jots?
+
+Developers think in short stories: what's wrong, what we suspect, what we'll try. jot gives that story a proper technical writing space, with prose, a sketch, an equation or a screenshot, instead of a ticket comment or a template to fill in.
+
+The story is also what gets reviewed. Reading a jot takes a couple of minutes, so teammates (and your agent) can poke holes and agree on a direction before anyone writes a plan or code. Once it holds up, **Plan this →** turns it into an OpenSpec plan, and the agent builds from a story everyone already understands.
 
 ## The studio
 
