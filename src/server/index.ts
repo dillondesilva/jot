@@ -25,7 +25,9 @@ import {
   validatePlan,
   withPlanLinks,
   writeOpenSpecFile,
+  countTasks,
 } from "../core/openspec.js";
+import { isWorktreeDir, planWorktrees, removePlanWorktree, startPlanWorktree } from "../core/worktree.js";
 import { createWorkspaceWatcher } from "./watcher.js";
 import { spawnShell } from "./pty.js";
 import { AGENT_LABEL, cursorAgentCommand, getAgentStatus, inlineWrite } from "./agents.js";
@@ -383,9 +385,26 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
   const plansPayload = async (): Promise<PlansResponse> => {
     const { effective } = resolveEffectiveConfig(paths.configPath);
     const jots = storage.listJots();
+    const worktrees = await planWorktrees(paths);
+    const plans = listPlans(paths, jots).map((plan) => {
+      const wt = plan.status === "archived" ? undefined : worktrees.get(plan.name);
+      if (!wt) return plan;
+      // The agent ticks tasks in the worktree's copy of the plan, so show progress from there
+      const tasksFile = path.join(wt.projectDir, "openspec", "changes", plan.name, "tasks.md");
+      const tasks = fs.existsSync(tasksFile) ? countTasks(fs.readFileSync(tasksFile, "utf8")) : null;
+      const done = tasks?.done ?? plan.tasksDone;
+      const total = tasks?.total ?? plan.tasksTotal;
+      return {
+        ...plan,
+        tasksDone: done,
+        tasksTotal: total,
+        status: total > 0 && done === total ? ("done" as const) : done > 0 ? ("in-progress" as const) : plan.status,
+        worktree: { path: wt.projectDir, branch: wt.branch },
+      };
+    });
     return {
       status: await getPlannerStatus(paths, effective.planner),
-      plans: listPlans(paths, jots),
+      plans,
       specs: listSpecs(paths),
     };
   };
@@ -493,6 +512,24 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     }
   });
 
+  // Apply: build the plan in its own worktree and branch. Returns where to open the agent's terminal and what to run.
+  app.post("/api/plans/:name/apply", async (req, res) => {
+    try {
+      const wt = await startPlanWorktree(paths, req.params.name, storage.listJots());
+      res.json({ ...wt, command: `/jot-apply ${req.params.name}` });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Couldn't start the plan's worktree." });
+    }
+  });
+
+  app.delete("/api/plans/:name/worktree", async (req, res) => {
+    try {
+      res.json({ removed: await removePlanWorktree(paths, req.params.name) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Couldn't remove the worktree." });
+    }
+  });
+
   app.post("/api/plans/:name/validate", async (req, res) => {
     try {
       res.json(await validatePlan(paths, req.params.name));
@@ -574,12 +611,25 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
       socket.destroy();
       return;
     }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit("connection", ws, req);
-    });
+    // A terminal can start in one of the repository's worktrees (a plan being built), never anywhere else
+    const requestedCwd = reqUrl.searchParams.get("cwd");
+    void (async () => {
+      let cwd = paths.projectRoot;
+      if (requestedCwd && path.resolve(requestedCwd) !== paths.projectRoot) {
+        if (!(await isWorktreeDir(paths, requestedCwd))) {
+          socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+        cwd = path.resolve(requestedCwd);
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit("connection", ws, req, cwd);
+      });
+    })();
   });
 
-  wss.on("connection", (ws: WebSocket) => {
+  wss.on("connection", (ws: WebSocket, _req: http.IncomingMessage, terminalCwd: string = paths.projectRoot) => {
     const cleanEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
       if (typeof v === "string") {
@@ -607,7 +657,7 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         name: "xterm-256color",
         cols: 80,
         rows: 24,
-        cwd: paths.projectRoot,
+        cwd: terminalCwd,
         env: cleanEnv,
       });
       term = started.term;
@@ -648,6 +698,24 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         ["bash", "zsh", "sh", "fish", "dash", "powershell.exe", "pwsh.exe", "cmd.exe"].includes(foreground)
       );
     };
+    /**
+     * Claude Code runs skills as slash commands. OpenCode and Cursor get the same
+     * request in words, pointing at the skill file, so every jot button works with them.
+     */
+    const promptForAgent = (command: string) => {
+      const agent = activeAgent();
+      const match = command.match(/^\/([a-z0-9][a-z0-9:_-]*)\s*(.*)$/i);
+      if (agent === "claude" || !match) return command;
+      const [, skill, args] = match;
+      const skillFile = [`.${agent}/skills`, ".claude/skills"]
+        .map((dir) => `${dir}/${skill}/SKILL.md`)
+        .find((rel) => fs.existsSync(path.join(terminalCwd, rel)));
+      const what = args ? ` with the argument "${args}"` : "";
+      return skillFile
+        ? `Run the ${skill} skill${what}: follow the steps in ${skillFile}, treating $ARGUMENTS as "${args}".`
+        : `Run the ${skill} skill${what}.`;
+    };
+
     /** The command that starts the active agent, with an optional first prompt. */
     const agentLaunch = (prompt?: string) => {
       const agent = activeAgent();
@@ -697,7 +765,8 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         } else if (msg.type === "claude-command" && typeof msg.data === "string" && msg.data.startsWith("/")) {
           // If the shell itself is in the foreground, start the agent (Claude Code,
           // OpenCode or Cursor) with the command as its first prompt; otherwise type into it.
-          term.write(atShellPrompt() ? `${agentLaunch(msg.data)}\r` : `${msg.data}\r`);
+          const prompt = promptForAgent(msg.data);
+          term.write(atShellPrompt() ? `${agentLaunch(prompt)}\r` : `${prompt}\r`);
         } else if (msg.type === "agent-start") {
           // Start the active agent, unless something is already running in this terminal
           if (atShellPrompt()) term.write(`${agentLaunch()}\r`);

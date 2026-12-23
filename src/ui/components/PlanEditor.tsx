@@ -11,6 +11,7 @@ import {
   Lock,
   LockOpen,
   PenLine,
+  GitBranch,
   Play,
   ShieldCheck,
 } from "lucide-react";
@@ -263,10 +264,14 @@ export function PlanEditor({
                   type="button"
                   className={cn(textBtn, "text-amber-800 hover:bg-amber-50 hover:text-amber-900")}
                   onClick={() => onApply(name)}
-                  title="Implement the tasks with Claude Code (/openspec-apply-change)"
+                  title={
+                    plan?.worktree
+                      ? `Being built on ${plan.worktree.branch}: switch to its agent tab`
+                      : "Build this plan in its own git worktree and branch; the agent opens a pull request when it's done"
+                  }
                 >
-                  <Play className="h-3.5 w-3.5" />
-                  Apply
+                  {plan?.worktree ? <GitBranch className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                  {plan?.worktree ? "Building" : "Apply"}
                 </button>
               )}
             </>

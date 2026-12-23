@@ -198,7 +198,16 @@ export const jotApi = {
     return res.plan;
   },
 
-  validatePlan(name: string): Promise<ValidationResult> {
+  /** Make (or find) the plan's worktree and branch; returns where to start the agent and what to run. */
+  applyPlan(name: string): Promise<{ projectDir: string; root: string; branch: string; created: boolean; command: string }> {
+    return requestJson(`/api/plans/${encodeURIComponent(name)}/apply`, { method: "POST" });
+  },
+
+    removePlanWorktree(name: string): Promise<{ removed: boolean }> {
+    return requestJson(`/api/plans/${encodeURIComponent(name)}/worktree`, { method: "DELETE" });
+  },
+
+    validatePlan(name: string): Promise<ValidationResult> {
     return requestJson<ValidationResult>(`/api/plans/${encodeURIComponent(name)}/validate`, {
       method: "POST",
     });

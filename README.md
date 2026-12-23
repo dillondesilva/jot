@@ -1,6 +1,6 @@
 # jot
 
-A combined CLI and minimal web studio for writing short technical stories (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with tabs of live agent terminals beside your notes and `@jotai` (Claude Code, OpenCode with any provider including OpenRouter, or Cursor's agent), and the `/jot-attach` and `/jot-plan` agent skills.
+A combined CLI and minimal web studio for writing short technical stories (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with tabs of live agent terminals beside your notes and `@jotai` (Claude Code, OpenCode with any provider including OpenRouter, or Cursor's agent), and the `/jot-attach`, `/jot-plan` and `/jot-apply` agent skills. Applying a plan builds it in its own git worktree and branch, and the agent opens a pull request when it’s done.
 
 ![jot studio: jots and diagrams on the left, the jot in the centre, agent terminals on the right](docs/screenshots/20-terminal-tabs.png)
 
@@ -93,7 +93,11 @@ The status shows next to the plan in the sidebar, at the top of the plan, on the
 
 ![A spec showing the plan and jot that shaped it](docs/screenshots/18-spec-shaped-by.png)
 
-**Plans are records.** A plan captures what was decided, so it opens read-only. **Apply** and **Archive** run the OpenSpec skills in the terminal, and Claude ticks tasks as it goes. To fix a typo or tick a task by hand, click the lock to unlock it (autosave is on while unlocked). Archived plans can't be edited at all. For a change of direction, write a new jot and plan that instead; ask your agent to draft it from the plan.
+**Apply builds the plan on its own branch.** jot creates a git worktree for the change at `../<repo>-worktrees/<change>` on branch `jot/<change>`, opens a terminal tab named after it, and starts your agent there: Claude Code, OpenCode or Cursor, whichever is set in Settings. The `/jot-apply` skill has the agent build the tasks, tick them, run the project's tests and checks, commit, push and open a pull request (with `gh`, if it's signed in). Because each plan has its own folder, several agents can build different plans at once without touching each other or your checkout. The plan shows **Building** and live task progress from its worktree; click it to jump back to that tab. Once the pull request is merged and pulled, **Archive** removes the worktree (keeping the branch) and archives the change.
+
+![Apply builds a plan in its own worktree](docs/screenshots/22-apply-worktree.png)
+
+**Plans are records.** A plan captures what was decided, so it opens read-only. The agent ticks tasks as it goes. To fix a typo or tick a task by hand, click the lock to unlock it (autosave is on while unlocked). Archived plans can't be edited at all. For a change of direction, write a new jot and plan that instead; ask your agent to draft it from the plan.
 
 ![An OpenSpec change open in the centre pane](docs/screenshots/04-plan-tasks.png)
 
@@ -103,14 +107,14 @@ The right sidebar holds your agent terminals. Each tab is its own shell in the p
 
 - **+** opens a plain shell. The **✦** button opens a new tab and starts your agent in it (whichever is chosen in Settings: Claude Code, OpenCode or Cursor).
 - A tab is named after what's running in it (`claude`, `opencode`, `agent`…), with an amber dot while a program runs and green at the prompt.
-- **Attach**, **Plan this →**, **Apply** and **Archive** run in the tab you're looking at. If it's at a shell prompt, jot starts the agent with the command; if an agent is already running there, jot types the command into it.
+- **Attach**, **Plan this →** and **Archive** run in the tab you're looking at (**Apply** opens its own tab in the plan's worktree). If it's at a shell prompt, jot starts the agent with the command; if an agent is already running there, jot types the command into it.
 - Closing a tab ends its shell. Hiding the sidebar doesn't: everything keeps running.
 
 ### AI agent: Claude Code, OpenCode (incl. OpenRouter) or Cursor
 
 jot works with [Claude Code](https://claude.com/claude-code), [OpenCode](https://opencode.ai) or [Cursor's CLI agent](https://cursor.com/cli) (`agent`). Pick one in **Settings → AI agent**, or with `jot config agent auto|claude|opencode|cursor`. **Auto** (the default) uses the first one installed, in that order. The agent is used by the terminal's **✦** button, `@jotai`, and the **Attach** and **Plan this →** buttons, which start `claude`, `opencode` or `agent` in the terminal.
 
-**OpenCode / OpenRouter:** `npm i -g opencode-ai`, then `opencode auth login` to connect a model provider. To run models through [OpenRouter](https://openrouter.ai), choose OpenRouter in `opencode auth login` (or set `OPENROUTER_API_KEY`) and set the model in **Settings → OpenCode model**, or with `jot config opencode-model openrouter/anthropic/claude-sonnet-4.5`. OpenCode reads the same `.claude/skills/`, so `/jot-attach` and `/jot-plan` work there too.
+**OpenCode / OpenRouter:** `npm i -g opencode-ai`, then `opencode auth login` to connect a model provider. To run models through [OpenRouter](https://openrouter.ai), choose OpenRouter in `opencode auth login` (or set `OPENROUTER_API_KEY`) and set the model in **Settings → OpenCode model**, or with `jot config opencode-model openrouter/anthropic/claude-sonnet-4.5`. OpenCode reads the same `.claude/skills/`, so `/jot-attach`, `/jot-plan` and `/jot-apply` work there too.
 
 **Cursor:** install the CLI with `curl https://cursor.com/install -fsS | bash` and sign in with `agent login` (older installs named it `cursor-agent`; jot finds either). Pick a model in **Settings → Cursor model** or with `jot config cursor-model sonnet-4.5`; leave it empty for Cursor's default.
 
@@ -127,6 +131,7 @@ Each agent keeps its own model setting, so switching agents never hands one agen
   - `jots/config.json` — Project settings (`port: 4721`, `planner`)
   - `.claude/skills/jot-attach/SKILL.md` — Claude Code skill for attaching jots as context
   - `.claude/skills/jot-plan/SKILL.md` — Claude Code skill for turning a jot into an OpenSpec change
+  - `.claude/skills/jot-apply/SKILL.md` — skill that builds a plan in its worktree, checks it, commits, pushes and opens a pull request
   - `openspec/` — set up with `openspec init` when you accept the prompt (or pass `--openspec`; skip with `--no-openspec`)
 - **`jot new [title]`** — Launches the focused, tweet-style markdown composer with:
   - `[[wiki-links]]` to other jots, with autocomplete and backlinks
@@ -181,7 +186,7 @@ Running the workflow by hand (**Actions → Release desktop app → Run workflow
 - **Native build tools** (only needed if `node-pty` compiles from source on your platform):
   - **macOS:** Xcode Command Line Tools (`xcode-select --install`)
   - **Linux (Debian/Ubuntu):** `sudo apt install build-essential python3`
-- **An AI agent** *(optional)*: the **Claude Code CLI (`claude`)**, signed in, **OpenCode** (`npm i -g opencode-ai`, then `opencode auth login`; works with OpenRouter), or **Cursor's CLI agent** (`agent`, signed in with `agent login`). Used by the agent terminals, `@jotai`, `/jot-attach` and `/jot-plan`
+- **An AI agent** *(optional)*: the **Claude Code CLI (`claude`)**, signed in, **OpenCode** (`npm i -g opencode-ai`, then `opencode auth login`; works with OpenRouter), or **Cursor's CLI agent** (`agent`, signed in with `agent login`). Used by the agent terminals, `@jotai`, `/jot-attach`, `/jot-plan` and `/jot-apply`
 
 [OpenSpec](https://github.com/Fission-AI/OpenSpec) (`@fission-ai/openspec`) is installed alongside jot as a dependency. jot uses an `openspec` already on your `PATH` if there is one, otherwise the bundled copy, and adds it to the terminal's `PATH`.
 

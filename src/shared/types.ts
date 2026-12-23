@@ -143,6 +143,8 @@ export interface PlanSummary {
   sourceJots: string[];
   /** Spec capabilities this change edits (from its `specs/<capability>/spec.md` deltas). */
   capabilities: string[];
+  /** Set while the plan is being built in its own git worktree; task progress is read from there. */
+  worktree?: { path: string; branch: string };
 }
 
 export interface SpecSummary {
