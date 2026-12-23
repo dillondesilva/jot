@@ -34,10 +34,9 @@ import type { ChatContext } from "@shared/chat";
 import { ExcalidrawModal } from "@/components/ExcalidrawModal";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { SnapshotButton } from "@/components/SnapshotButton";
-import { TerminalPane, type TerminalPaneHandle } from "@/components/TerminalPane";
+import { TerminalTabs, type TerminalTabsHandle } from "@/components/TerminalTabs";
 import { cn } from "@/lib/utils";
 
-const TERMINAL_STRIP_HEIGHT = 30;
 /** Set when running inside the jot desktop app (`?desktop=darwin|win32|linux`). */
 const DESKTOP_PLATFORM = new URLSearchParams(window.location.search).get("desktop");
 
@@ -83,7 +82,9 @@ export function App() {
   const [newPlanError, setNewPlanError] = useState<string | null>(null);
 
   const { layout, update, toggle, resize } = useLayoutState();
-  const terminalRef = useRef<TerminalPaneHandle | null>(null);
+  const terminalRef = useRef<TerminalTabsHandle | null>(null);
+  /** Terminals start the first time the Terminal tab is shown, then keep running. */
+  const [terminalsStarted, setTerminalsStarted] = useState(false);
   const editorRef = useRef<JotEditorHandle | null>(null);
 
   const activeSlug = view.kind === "jot" ? view.slug : null;
@@ -334,14 +335,39 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [view, isDirty, isSaving, title, body, handleSave]);
 
-  const runInTerminal = useCallback(
-    (command: string) => {
-      update({ terminalOpen: true });
-      // Let the drawer expand (and xterm fit) before typing into it
-      window.setTimeout(() => terminalRef.current?.sendClaudeCommand(command), 60);
+  const showTerminals = useCallback(() => {
+    update({ rightOpen: true, rightTab: "terminal" });
+    setTerminalsStarted(true);
+  }, [update]);
+
+  /** Runs an agent command in the active terminal tab, once the terminals are on screen. */
+  const withTerminals = useCallback(
+    (run: (terminals: TerminalTabsHandle) => void) => {
+      showTerminals();
+      let tries = 0;
+      const attempt = () => {
+        if (terminalRef.current) run(terminalRef.current);
+        else if (tries++ < 40) window.setTimeout(attempt, 50);
+      };
+      // Let the sidebar open (and xterm fit) before typing into it
+      window.setTimeout(attempt, 60);
     },
-    [update]
+    [showTerminals]
   );
+
+  const runInTerminal = useCallback(
+    (command: string) => withTerminals((terminals) => terminals.runAgentCommand(command)),
+    [withTerminals]
+  );
+
+  const toggleTerminals = useCallback(() => {
+    if (layout.rightOpen && layout.rightTab === "terminal") update({ rightOpen: false });
+    else showTerminals();
+  }, [layout.rightOpen, layout.rightTab, showTerminals, update]);
+
+  useEffect(() => {
+    if (layout.rightOpen && layout.rightTab === "terminal") setTerminalsStarted(true);
+  }, [layout.rightOpen, layout.rightTab]);
 
   const handleAttachToTerminal = useCallback(async () => {
     const slug = await ensureSavedSlug();
@@ -395,7 +421,8 @@ export function App() {
       if (e.ctrlKey && e.code === "Backquote") {
         e.preventDefault();
         e.stopPropagation();
-        toggle("terminalOpen");
+        if (e.shiftKey) withTerminals((terminals) => terminals.newTab());
+        else toggleTerminals();
         return;
       }
       if (mod && e.code === "Backslash") {
@@ -418,13 +445,12 @@ export function App() {
     // Capture phase so shortcuts still work while xterm has focus
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [handleSave, toggle, update]);
+  }, [handleSave, toggle, update, toggleTerminals, withTerminals]);
 
   /* ---------------- resize handles ---------------- */
 
   const dragLeft = useDragResize("x", (start, delta) => resize("leftWidth", start + delta));
   const dragRight = useDragResize("x", (start, delta) => resize("rightWidth", start - delta));
-  const dragTerminal = useDragResize("y", (start, delta) => resize("terminalHeight", start - delta));
 
   /* ---------------- derived ---------------- */
 
@@ -487,6 +513,7 @@ export function App() {
   const rightTabs: { id: RightTab; label: string; icon: typeof PenTool }[] = [
     { id: "diagrams", label: "Diagrams", icon: PenTool },
     { id: "chat", label: "Chat", icon: MessageSquare },
+    { id: "terminal", label: "Terminal", icon: TerminalIcon },
   ];
 
   return (
@@ -516,8 +543,8 @@ export function App() {
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
-            onClick={() => toggle("terminalOpen")}
-            className={cn(headerBtn, layout.terminalOpen && "text-stone-800")}
+            onClick={toggleTerminals}
+            className={cn(headerBtn, layout.rightOpen && layout.rightTab === "terminal" && "text-stone-800")}
             title="Toggle terminal (Ctrl+`)"
             aria-label="Toggle terminal"
           >
@@ -591,7 +618,7 @@ export function App() {
           </>
         )}
 
-        {/* Centre: document + terminal drawer */}
+        {/* Centre: the document */}
         <main className="flex min-w-0 flex-1 flex-col">
           <div className="min-h-0 flex-1">
             {loading ? (
@@ -679,40 +706,23 @@ export function App() {
             )}
           </div>
 
-          {/* Terminal drawer: minimised to a strip, never unmounted */}
-          {layout.terminalOpen && (
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              onMouseDown={(e) => dragTerminal(e, layout.terminalHeight)}
-              className="h-1 shrink-0 cursor-row-resize bg-stone-100 transition-colors hover:bg-amber-400"
-            />
-          )}
-          <div
-            style={{ height: layout.terminalOpen ? layout.terminalHeight : TERMINAL_STRIP_HEIGHT }}
-            className="shrink-0 overflow-hidden"
-          >
-            <TerminalPane
-              ref={terminalRef}
-              projectRoot={config?.projectRoot}
-              collapsed={!layout.terminalOpen}
-              onToggleCollapsed={() => toggle("terminalOpen")}
-            />
-          </div>
         </main>
 
         {/* Right sidebar */}
-        {layout.rightOpen && (
-          <>
+        {/* Stays mounted while closed, so terminals and chat keep running */}
+        <>
             <div
               role="separator"
               aria-orientation="vertical"
               onMouseDown={(e) => dragRight(e, layout.rightWidth)}
-              className="-mr-0.5 hidden w-1 shrink-0 cursor-col-resize transition-colors hover:bg-amber-400 lg:block"
+              className={cn(
+                "-mr-0.5 hidden w-1 shrink-0 cursor-col-resize transition-colors hover:bg-amber-400",
+                layout.rightOpen && "lg:block"
+              )}
             />
             <aside
               style={{ width: layout.rightWidth }}
-              className="z-30 flex h-full shrink-0 flex-col border-l border-stone-200/70 bg-stone-50 max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:shadow-2xl"
+              className={cn(!layout.rightOpen && "hidden", "z-30 flex h-full shrink-0 flex-col border-l border-stone-200/70 bg-stone-50 max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:shadow-2xl")}
             >
               <div className="flex shrink-0 items-center gap-0.5 px-2 pt-2 pb-1">
                 {rightTabs.map(({ id, label, icon: Icon }) => (
@@ -756,10 +766,20 @@ export function App() {
                     agentModel={agents?.model}
                   />
                 </div>
+                {/* Terminals stay mounted too: each tab is a running shell */}
+                {terminalsStarted && (
+                  <div className={cn("h-full", layout.rightTab !== "terminal" && "hidden")}>
+                    <TerminalTabs
+                      ref={terminalRef}
+                      projectRoot={config?.projectRoot}
+                      agent={agents?.active}
+                      visible={layout.rightOpen && layout.rightTab === "terminal"}
+                    />
+                  </div>
+                )}
               </div>
             </aside>
-          </>
-        )}
+        </>
       </div>
 
       <ExcalidrawModal
