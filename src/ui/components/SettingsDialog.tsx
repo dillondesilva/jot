@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Bot, CheckCircle2, ClipboardList, RefreshCw, SlidersHorizontal } from "lucide-react";
-import type { AgentSetting, AgentStatus, JotConfigResponse, PlannerKind } from "@shared/types";
+import { AGENT_NAMES, MODEL_KEYS, type AgentKind, type AgentSetting, type AgentStatus, type JotConfigResponse, type PlannerKind } from "@shared/types";
 import {
   Dialog,
   DialogContent,
@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import { jotApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -26,10 +27,18 @@ export function SettingsDialog({ open, config, onOpenChange, onConfigUpdated, ag
   const [savingPlanner, setSavingPlanner] = useState(false);
   const [reinstalling, setReinstalling] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  // Each agent has its own model, edited while it's the active one
+  const modelAgent = agents?.active === "opencode" || agents?.active === "cursor" ? agents.active : null;
+  const savedModel = modelAgent ? (config?.effective[MODEL_KEYS[modelAgent]] ?? "") : "";
+  const [modelDraft, setModelDraft] = useState(savedModel);
+  const [savingModel, setSavingModel] = useState(false);
 
   useEffect(() => {
     if (open) setFeedback(null);
   }, [open]);
+  useEffect(() => {
+    setModelDraft(savedModel);
+  }, [savedModel, open, modelAgent]);
 
   const planner = config?.effective.planner ?? "openspec";
 
@@ -60,7 +69,26 @@ export function SettingsDialog({ open, config, onOpenChange, onConfigUpdated, ag
       setSavingAgent(false);
     }
   };
-  const installed = (id: "claude" | "opencode") => agents?.[id].installed;
+  const installed = (id: AgentKind) => agents?.[id]?.installed;
+  const active = agents?.active;
+
+  const handleModel = async (next: string) => {
+    const model = next.trim();
+    if (!modelAgent || model === savedModel) return;
+    setSavingModel(true);
+    setFeedback(null);
+    try {
+      onConfigUpdated(await jotApi.updateConfig({ [MODEL_KEYS[modelAgent]]: model }, "system"));
+      setFeedback(
+        model ? `${AGENT_NAMES[modelAgent]} will use ${model}.` : `${AGENT_NAMES[modelAgent]} will use its default model.`
+      );
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Failed to save settings.");
+      setModelDraft(savedModel);
+    } finally {
+      setSavingModel(false);
+    }
+  };
 
   const handleReinstallSkill = async () => {
     setReinstalling(true);
@@ -98,6 +126,7 @@ export function SettingsDialog({ open, config, onOpenChange, onConfigUpdated, ag
                   { id: "auto", label: "Auto" },
                   { id: "claude", label: "Claude Code" },
                   { id: "opencode", label: "OpenCode" },
+                  { id: "cursor", label: "Cursor" },
                 ] as const
               ).map((opt) => (
                 <button
@@ -119,19 +148,64 @@ export function SettingsDialog({ open, config, onOpenChange, onConfigUpdated, ag
               buttons.{" "}
               {agents && (
                 <>
-                  Using <span className="font-medium text-stone-700">{agents.active === "opencode" ? "OpenCode" : "Claude Code"}</span>
-                  {agentSetting === "auto" && " (Claude Code if it's installed, else OpenCode)"}.{" "}
+                  Using <span className="font-medium text-stone-700">{AGENT_NAMES[agents.active]}</span>
+                  {agentSetting === "auto" && " (the first installed of Claude Code, OpenCode and Cursor)"}.{" "}
                 </>
               )}
-              <span className="whitespace-nowrap">
-                Claude Code {installed("claude") ? "✓" : "not found"} · OpenCode {installed("opencode") ? "✓" : "not found"}
+              <span>
+                {(["claude", "opencode", "cursor"] as const)
+                  .map((id) => `${AGENT_NAMES[id]} ${installed(id) ? "✓" : "not found"}`)
+                  .join(" · ")}
               </span>
             </p>
-            {agents?.active === "opencode" && !installed("opencode") && (
+            {active === "opencode" && !installed("opencode") && (
               <p className="text-xs text-amber-700">
-                Install OpenCode with <code className="font-mono text-[11px]">npm i -g opencode-ai</code>, then pick a model
-                with <code className="font-mono text-[11px]">opencode auth login</code>.
+                Install OpenCode with <code className="font-mono text-[11px]">npm i -g opencode-ai</code>, then connect a
+                provider (OpenRouter, Anthropic, OpenAI…) with <code className="font-mono text-[11px]">opencode auth login</code>.
               </p>
+            )}
+            {active === "cursor" && !installed("cursor") && (
+              <p className="text-xs text-amber-700">
+                Install Cursor's agent CLI with{" "}
+                <code className="font-mono text-[11px]">curl https://cursor.com/install -fsS | bash</code>, then sign in with{" "}
+                <code className="font-mono text-[11px]">agent login</code>.
+              </p>
+            )}
+            {modelAgent && (
+              <div className="space-y-1.5 pt-1">
+                <label htmlFor="jot-agent-model" className="text-xs font-medium text-stone-700">
+                  {AGENT_NAMES[modelAgent]} model
+                </label>
+                <Input
+                  id="jot-agent-model"
+                  value={modelDraft}
+                  disabled={savingModel}
+                  spellCheck={false}
+                  placeholder={active === "opencode" ? "openrouter/anthropic/claude-sonnet-4.5" : "sonnet-4.5"}
+                  onChange={(e) => setModelDraft(e.target.value)}
+                  onBlur={() => void handleModel(modelDraft)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleModel(modelDraft);
+                    if (e.key === "Escape") setModelDraft(savedModel);
+                  }}
+                  className="h-8 font-mono text-xs"
+                />
+                <p className="text-xs leading-relaxed text-stone-500">
+                  {active === "opencode" ? (
+                    <>
+                      Leave empty for OpenCode's default. For{" "}
+                      <span className="font-medium text-stone-700">OpenRouter</span>, use{" "}
+                      <code className="font-mono text-[11px] text-stone-700">openrouter/&lt;model&gt;</code> and sign in with{" "}
+                      <code className="font-mono text-[11px] text-stone-700">opencode auth login</code> or set{" "}
+                      <code className="font-mono text-[11px] text-stone-700">OPENROUTER_API_KEY</code>.
+                    </>
+                  ) : (
+                    <>
+                      Leave empty for Cursor's default, or name one of the models your Cursor plan offers.
+                    </>
+                  )}
+                </p>
+              </div>
             )}
           </div>
 
@@ -179,8 +253,8 @@ export function SettingsDialog({ open, config, onOpenChange, onConfigUpdated, ag
             <p className="text-xs leading-relaxed text-stone-500">
               <code className="font-mono text-[11px] text-stone-700">/jot-attach</code> and{" "}
               <code className="font-mono text-[11px] text-stone-700">/jot-plan</code> in{" "}
-              <code className="font-mono text-[11px] text-stone-700">.claude/skills/</code>, used by both Claude Code and
-              OpenCode.
+              <code className="font-mono text-[11px] text-stone-700">.claude/skills/</code>, used by Claude Code, OpenCode
+              and Cursor.
             </p>
             <Button type="button" variant="outline" size="xs" onClick={handleReinstallSkill} disabled={reinstalling}>
               <RefreshCw className={cn("h-3 w-3", reinstalling && "animate-spin")} />

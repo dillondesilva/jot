@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DEFAULT_PORT, type JotConfig } from "../shared/types.js";
+import { DEFAULT_PORT, isAgentSetting, type JotConfig } from "../shared/types.js";
 import { writeFileAtomic } from "./safeWrite.js";
 
 export function getSystemConfigPath(): string {
@@ -24,8 +24,11 @@ function readJsonConfig(filePath: string): Partial<JotConfig> {
     if (parsed.planner === "openspec" || parsed.planner === "none") {
       result.planner = parsed.planner;
     }
-    if (parsed.agent === "auto" || parsed.agent === "claude" || parsed.agent === "opencode") {
+    if (isAgentSetting(parsed.agent)) {
       result.agent = parsed.agent;
+    }
+    for (const key of ["opencodeModel", "cursorModel"] as const) {
+      if (typeof parsed[key] === "string") result[key] = (parsed[key] as string).trim();
     }
     return result;
   } catch {
@@ -54,6 +57,12 @@ export function writeSystemConfig(patch: Partial<JotConfig>): Partial<JotConfig>
   if (patch.agent !== undefined) {
     next.agent = patch.agent;
   }
+  for (const key of ["opencodeModel", "cursorModel"] as const) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    if (value) next[key] = value;
+    else delete next[key];
+  }
   writeJsonConfig(getSystemConfigPath(), next);
   return next;
 }
@@ -74,6 +83,12 @@ export function writeProjectConfig(configPath: string, patch: Partial<JotConfig>
   if (patch.agent !== undefined) {
     next.agent = patch.agent;
   }
+  for (const key of ["opencodeModel", "cursorModel"] as const) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    if (value) next[key] = value;
+    else delete next[key];
+  }
   writeJsonConfig(configPath, next);
   return next;
 }
@@ -93,6 +108,8 @@ export function resolveEffectiveConfig(projectConfigPath: string): {
       port: project.port ?? system.port ?? DEFAULT_PORT,
       planner: project.planner ?? system.planner ?? "openspec",
       agent: project.agent ?? system.agent ?? "auto",
+      opencodeModel: project.opencodeModel || system.opencodeModel || "",
+      cursorModel: project.cursorModel || system.cursorModel || "",
     },
     system,
     project,

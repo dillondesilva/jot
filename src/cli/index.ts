@@ -16,6 +16,7 @@ import type { ProjectPaths } from "../core/project.js";
 import fs from "node:fs";
 import readline from "node:readline/promises";
 import { startJotServer } from "../server/index.js";
+import { isAgentSetting, isValidModel, type ModelKey } from "../shared/types.js";
 
 const program = new Command();
 
@@ -229,7 +230,9 @@ program
 
 program
   .command("config [key] [value]")
-  .description("View or update jot settings (e.g. `jot config agent opencode`, `jot config planner none`)")
+  .description(
+    "View or update jot settings (e.g. `jot config agent cursor`, `jot config opencode-model openrouter/anthropic/claude-sonnet-4.5`, `jot config planner none`)"
+  )
   .option("--system", "Only modify the global system config (~/.config/jot/config.json)")
   .option("--project", "Only modify this project's jots/config.json")
   .action(
@@ -246,6 +249,8 @@ program
         console.log(`  port     : ${cfg.effective.port}`);
         console.log(`  planner  : ${cfg.effective.planner}`);
         console.log(`  agent    : ${cfg.effective.agent}`);
+        console.log(`  opencode-model : ${cfg.effective.opencodeModel || "(OpenCode's default)"}`);
+        console.log(`  cursor-model   : ${cfg.effective.cursorModel || "(Cursor's default)"}`);
         console.log(`\nSystem config : ${getSystemConfigPath()}`);
         if (paths) {
           console.log(`Project config: ${paths.configPath}`);
@@ -253,14 +258,17 @@ program
         return;
       }
 
-      if (key !== "port" && key !== "planner" && key !== "agent") {
-        console.error(`Unknown setting "${key}". Supported settings: port, planner, agent.`);
+      const modelKeys: Record<string, ModelKey> = { "opencode-model": "opencodeModel", "cursor-model": "cursorModel" };
+      if (key !== "port" && key !== "planner" && key !== "agent" && !(key in modelKeys)) {
+        console.error(
+          `Unknown setting "${key}". Supported settings: port, planner, agent, opencode-model, cursor-model.`
+        );
         process.exit(1);
       }
 
       if (value === undefined) {
         const cfg = resolveEffectiveConfig(paths?.configPath ?? "");
-        console.log(cfg.effective[key]);
+        console.log(cfg.effective[modelKeys[key] ?? (key as "port" | "planner" | "agent")]);
         return;
       }
 
@@ -268,14 +276,28 @@ program
       const updateProject = Boolean(paths) && (cmdOpts.project || !cmdOpts.system);
 
       if (key === "agent") {
-        if (value !== "auto" && value !== "claude" && value !== "opencode") {
-          console.error('agent must be "auto", "claude" or "opencode".');
+        if (!isAgentSetting(value)) {
+          console.error('agent must be "auto", "claude", "opencode" or "cursor".');
           process.exit(1);
         }
         // Which agent you use is personal: saved to your system config unless --project is given
         if (!cmdOpts.project) writeSystemConfig({ agent: value });
         else if (paths) writeProjectConfig(paths.configPath, { agent: value });
         console.log(`Updated agent = ${value}`);
+        return;
+      }
+
+      const modelKey = modelKeys[key];
+      if (modelKey) {
+        // "default" (or "") clears it, so the agent picks its own model
+        const model = value === "default" ? "" : value.trim();
+        if (!isValidModel(model)) {
+          console.error(`${key} must be a model id, e.g. openrouter/anthropic/claude-sonnet-4.5, or "default".`);
+          process.exit(1);
+        }
+        if (!cmdOpts.project) writeSystemConfig({ [modelKey]: model });
+        else if (paths) writeProjectConfig(paths.configPath, { [modelKey]: model });
+        console.log(model ? `Updated ${key} = ${model}` : `Cleared ${key}: the agent uses its default`);
         return;
       }
 

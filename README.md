@@ -1,6 +1,6 @@
 # jot
 
-A combined CLI and minimal web studio for writing short technical markdown notes (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with a minimisable live terminal, an AI chat panel and `@jotai` (Claude Code or OpenCode), and the `/jot-attach` and `/jot-plan` agent skills.
+A combined CLI and minimal web studio for writing short technical markdown notes (**jots**) with embedded **images**, **KaTeX equations**, and **Excalidraw diagrams**, then turning them into **OpenSpec plans** — with a minimisable live terminal, an AI chat panel and `@jotai` (Claude Code, OpenCode with any provider including OpenRouter, or Cursor's agent), and the `/jot-attach` and `/jot-plan` agent skills.
 
 ![jot studio: jots and plans on the left, the jot in the centre, diagrams on the right](docs/screenshots/01-three-pane.png)
 
@@ -101,13 +101,17 @@ Chat uses your existing Claude Code sign-in and is billed like any Claude Code s
 
 ![Chat asking to approve an edit](docs/screenshots/06-chat-approval.png)
 
-### AI agent: Claude Code or OpenCode
+### AI agent: Claude Code, OpenCode (incl. OpenRouter) or Cursor
 
-jot works with either [Claude Code](https://claude.com/claude-code) or [OpenCode](https://opencode.ai). Pick one in **Settings → AI agent**, or with `jot config agent auto|claude|opencode`. **Auto** (the default) uses Claude Code if it's installed, otherwise OpenCode. The agent is used by chat, `@jotai`, and the **Attach** and **Plan this →** buttons, which start `claude` or `opencode` in the terminal.
+jot works with [Claude Code](https://claude.com/claude-code), [OpenCode](https://opencode.ai) or [Cursor's CLI agent](https://cursor.com/cli) (`agent`). Pick one in **Settings → AI agent**, or with `jot config agent auto|claude|opencode|cursor`. **Auto** (the default) uses the first one installed, in that order. The agent is used by chat, `@jotai`, and the **Attach** and **Plan this →** buttons, which start `claude`, `opencode` or `agent` in the terminal.
 
-To use OpenCode: `npm i -g opencode-ai`, then `opencode auth login` to connect a model provider. OpenCode reads the same `.claude/skills/`, so `/jot-attach` and `/jot-plan` work there too. With OpenCode, chat's **Ask** mode is read-only (OpenCode can't pause for approval), and **Auto-edit** lets it edit files but not run commands.
+**OpenCode / OpenRouter:** `npm i -g opencode-ai`, then `opencode auth login` to connect a model provider. To run models through [OpenRouter](https://openrouter.ai), choose OpenRouter in `opencode auth login` (or set `OPENROUTER_API_KEY`) and set the model in **Settings → OpenCode model**, or with `jot config opencode-model openrouter/anthropic/claude-sonnet-4.5`. OpenCode reads the same `.claude/skills/`, so `/jot-attach` and `/jot-plan` work there too. With OpenCode, chat's **Ask** mode is read-only (OpenCode can't pause for approval), and **Auto-edit** lets it edit files but not run commands.
 
-![Choosing the AI agent in Settings](docs/screenshots/15-agent-settings.png)
+**Cursor:** install the CLI with `curl https://cursor.com/install -fsS | bash` and sign in with `agent login` (older installs named it `cursor-agent`; jot finds either). Pick a model in **Settings → Cursor model** or with `jot config cursor-model sonnet-4.5`; leave it empty for Cursor's default. With Cursor, chat's **Ask** mode uses Cursor's read-only ask mode, and **Auto-edit** runs with `--force`, so edits apply and shell commands run unless Cursor's own permissions (`.cursor/cli.json`) deny them.
+
+Each agent keeps its own model setting, so switching agents never hands one agent another's model id. Chat conversations don't carry over between agents: switching starts a fresh one.
+
+![Choosing the AI agent and its model in Settings](docs/screenshots/19-cursor-agent.png)
 
 ## Features
 
@@ -171,7 +175,7 @@ Running the workflow by hand (**Actions → Release desktop app → Run workflow
 - **Native build tools** (only needed if `node-pty` compiles from source on your platform):
   - **macOS:** Xcode Command Line Tools (`xcode-select --install`)
   - **Linux (Debian/Ubuntu):** `sudo apt install build-essential python3`
-- **An AI agent** *(optional)*: the **Claude Code CLI (`claude`)**, signed in, or **OpenCode** (`npm i -g opencode-ai`, then `opencode auth login`). Used by chat, `@jotai`, `/jot-attach` and `/jot-plan`
+- **An AI agent** *(optional)*: the **Claude Code CLI (`claude`)**, signed in, **OpenCode** (`npm i -g opencode-ai`, then `opencode auth login`; works with OpenRouter), or **Cursor's CLI agent** (`agent`, signed in with `agent login`). Used by chat, `@jotai`, `/jot-attach` and `/jot-plan`
 
 [OpenSpec](https://github.com/Fission-AI/OpenSpec) (`@fission-ai/openspec`) is installed alongside jot as a dependency. jot uses an `openspec` already on your `PATH` if there is one, otherwise the bundled copy, and adds it to the terminal's `PATH`.
 
@@ -227,10 +231,12 @@ jot list
 jot config
 jot config port 4800
 jot config planner none  # hide plans (or: openspec)
-jot config agent opencode  # AI agent: auto, claude or opencode
+jot config agent cursor    # AI agent: auto, claude, opencode or cursor
+jot config opencode-model openrouter/anthropic/claude-sonnet-4.5  # OpenCode via OpenRouter
+jot config cursor-model sonnet-4.5   # or "default" to clear
 ```
 
-Click **Attach** to run `/jot-attach <slug>` in the terminal, or **Plan this →** to run `/jot-plan <slug>`. If the terminal is at a shell prompt, jot starts `claude` with the command; if Claude is already running, it types the command into it.
+Click **Attach** to run `/jot-attach <slug>` in the terminal, or **Plan this →** to run `/jot-plan <slug>`. If the terminal is at a shell prompt, jot starts the agent (`claude`, `opencode` or `agent`) with the command; if it's already running, it types the command into it.
 
 ## Development
 

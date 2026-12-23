@@ -753,6 +753,7 @@ export function App() {
                     getContext={getChatContext}
                     view={chatView}
                     agent={agents?.active}
+                    agentModel={agents?.model}
                   />
                 </div>
               </div>

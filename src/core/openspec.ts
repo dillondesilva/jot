@@ -441,8 +441,12 @@ export function withPlanLinks(jots: JotSummary[], plans: PlanSummary[]): JotSumm
 /* ---------------- mutations via the CLI ---------------- */
 
 export async function initOpenSpec(paths: ProjectPaths): Promise<string> {
-  // Set up OpenSpec's workflows for OpenCode too when it's installed
-  const tools = findOnPathSimple("opencode") ? "claude,opencode" : "claude";
+  // Set up OpenSpec's workflows for OpenCode and Cursor too when they're installed
+  const tools = [
+    "claude",
+    ...(findOnPathSimple("opencode") ? ["opencode"] : []),
+    ...(findOnPathSimple("agent") || findOnPathSimple("cursor-agent") ? ["cursor"] : []),
+  ].join(",");
   const res = await runOpenSpec(["init", "--tools", tools, "--no-animation", paths.projectRoot], paths.projectRoot, 120_000);
   const output = `${res.stdout}\n${res.stderr}`.trim();
   if (res.code !== 0 || !fs.existsSync(openspecDir(paths))) {

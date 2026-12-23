@@ -28,10 +28,12 @@ import {
 } from "../core/openspec.js";
 import { createWorkspaceWatcher } from "./watcher.js";
 import { spawnShell } from "./pty.js";
-import { AGENT_LABEL, getAgentStatus, inlineWrite } from "./agents.js";
+import { AGENT_LABEL, cursorAgentCommand, getAgentStatus, inlineWrite } from "./agents.js";
 import { attachChatServer } from "./chat.js";
 import { getSnapshotStatus, initRepo, jotAtVersion, jotHistory, restoreJot, takeSnapshot } from "../core/snapshot.js";
 import {
+  isAgentSetting,
+  isValidModel,
   type AgentSetting,
   type JotConfigResponse,
   type PlansResponse,
@@ -122,10 +124,16 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     res.json(payload);
   });
 
-  const activeAgent = () => getAgentStatus(resolveEffectiveConfig(paths.configPath).effective.agent).active;
+  const agentStatus = () => {
+    const effective = resolveEffectiveConfig(paths.configPath).effective;
+    return getAgentStatus(effective.agent, effective);
+  };
+  const activeAgent = () => agentStatus().active;
+  /** The active agent's model setting (OpenCode and Cursor only; "" for its default). */
+  const agentModel = () => agentStatus().model ?? "";
 
   app.get("/api/agents", (_req, res) => {
-    res.json(getAgentStatus(resolveEffectiveConfig(paths.configPath).effective.agent));
+    res.json(agentStatus());
   });
 
   // @jotai: write at the cursor. Streams newline-delimited JSON: {type:"text"|"done"|"error"}
@@ -156,7 +164,8 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         title: typeof body.title === "string" ? body.title : undefined,
       },
       abort.signal,
-      (text) => write({ type: "text", text })
+      (text) => write({ type: "text", text }),
+      agentModel()
     )
       .then((text) => write({ type: "done", text }))
       .catch((err: unknown) => {
@@ -170,15 +179,28 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     const body = req.body as {
       planner?: unknown;
       agent?: unknown;
+      opencodeModel?: unknown;
+      cursorModel?: unknown;
       scope?: "project" | "system" | "both";
     };
-    const patch: { planner?: "openspec" | "none"; agent?: AgentSetting } = {};
+    const patch: { planner?: "openspec" | "none"; agent?: AgentSetting; opencodeModel?: string; cursorModel?: string } =
+      {};
     if (body.agent !== undefined) {
-      if (body.agent !== "auto" && body.agent !== "claude" && body.agent !== "opencode") {
-        res.status(400).json({ error: 'agent must be "auto", "claude" or "opencode".' });
+      if (!isAgentSetting(body.agent)) {
+        res.status(400).json({ error: 'agent must be "auto", "claude", "opencode" or "cursor".' });
         return;
       }
       patch.agent = body.agent;
+    }
+    for (const key of ["opencodeModel", "cursorModel"] as const) {
+      if (body[key] === undefined) continue;
+      const value = body[key];
+      const model = typeof value === "string" ? value.trim() : null;
+      if (model === null || !isValidModel(model)) {
+        res.status(400).json({ error: `${key} must be a model id such as openrouter/anthropic/claude-sonnet-4.5.` });
+        return;
+      }
+      patch[key] = model;
     }
     if (body.planner !== undefined) {
       if (body.planner !== "openspec" && body.planner !== "none") {
@@ -542,7 +564,12 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
   const wss = new WebSocketServer({ noServer: true });
   const activePtys = new Set<pty.IPty>();
 
-  const chat = attachChatServer({ projectRoot: paths.projectRoot, isLocalOrigin, getAgent: activeAgent });
+  const chat = attachChatServer({
+    projectRoot: paths.projectRoot,
+    isLocalOrigin,
+    getAgent: activeAgent,
+    getModel: agentModel,
+  });
 
   server.on("upgrade", (req, socket, head) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -642,15 +669,22 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         if (msg.type === "input" && typeof msg.data === "string") {
           term.write(msg.data);
         } else if (msg.type === "claude-command" && typeof msg.data === "string" && msg.data.startsWith("/")) {
-          // If the shell itself is in the foreground, start the agent (Claude Code or
-          // OpenCode) with the command as its first prompt; otherwise type into it.
+          // If the shell itself is in the foreground, start the agent (Claude Code,
+          // OpenCode or Cursor) with the command as its first prompt; otherwise type into it.
           const foreground = path.basename(term.process || "").toLowerCase();
           const shellName = path.basename(shell).toLowerCase();
           const atShellPrompt =
             foreground === shellName ||
             ["bash", "zsh", "sh", "fish", "dash", "powershell.exe", "pwsh.exe", "cmd.exe"].includes(foreground);
+          const agent = activeAgent();
+          const model = agentModel();
+          const modelFlag = model ? ` --model ${shellQuote(model)}` : "";
           const launch =
-            activeAgent() === "opencode" ? `opencode --prompt ${shellQuote(msg.data)}` : `claude ${shellQuote(msg.data)}`;
+            agent === "opencode"
+              ? `opencode${modelFlag} --prompt ${shellQuote(msg.data)}`
+              : agent === "cursor"
+                ? `${cursorAgentCommand()}${modelFlag} ${shellQuote(msg.data)}`
+                : `claude ${shellQuote(msg.data)}`;
           term.write(atShellPrompt ? `${launch}\r` : `${msg.data}\r`);
         } else if (
           msg.type === "resize" &&
