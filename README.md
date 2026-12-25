@@ -31,6 +31,7 @@ Keyboard shortcuts (`Mod` is ⌘ on macOS, Ctrl elsewhere; the `Ctrl` ones are C
 | `Mod+Shift+\` | Show or hide the agent terminals |
 | `Mod+\` | Toggle the left sidebar |
 | `Mod+E` | Switch between editing and reading view |
+| `Mod+B` / `Mod+I` | Bold / italic: wraps the selection (or the word at the cursor) in `**` / `*`, or unwraps it if it's already styled |
 | `[[` | Link another jot (autocomplete) |
 | `@jotai …` + Enter | Ask AI to write into the jot at that spot |
 | `Mod+S` | Create a new jot (existing jots and plan files autosave) |
@@ -109,6 +110,7 @@ The right sidebar holds your agent terminals. Each tab is its own shell in the p
 - A tab is named after what's running in it (`claude`, `opencode`, `agent`…), with an amber dot while a program runs and green at the prompt.
 - **Attach**, **Plan this →** and **Archive** run in the tab you're looking at (**Apply** opens its own tab in the plan's worktree). If it's at a shell prompt, jot starts the agent with the command; if an agent is already running there, jot types the command into it.
 - Closing a tab ends its shell. Hiding the sidebar doesn't: everything keeps running.
+- **Shells survive a dropped connection.** If the terminal's connection drops (say your laptop slept), the shell and any agent in it keep running, and the tab reconnects by itself and catches up on the output it missed. Anything you type meanwhile is sent once it's back.
 
 ### AI agent: Claude Code, OpenCode (incl. OpenRouter) or Cursor
 

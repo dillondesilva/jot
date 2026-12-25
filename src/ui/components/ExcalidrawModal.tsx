@@ -97,8 +97,14 @@ export function ExcalidrawModal({
   const savedNameRef = useRef<string | null>(null);
   const createdRef = useRef<{ name: string; markdownEmbed: string } | null>(null);
   const savedVersionRef = useRef(-1);
+  // The scene version a save in flight is writing, so the events it causes don't queue another
+  const savingVersionRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
   const savingRef = useRef<Promise<void> | null>(null);
+  // Which canvas instance is live: events from an older (unmounted or replaced) one are ignored
+  const liveKeyRef = useRef(-1);
+  // Set while the dialog is closing or closed, so no new autosave can be scheduled
+  const closedRef = useRef(true);
   const nameRef = useRef(name);
   nameRef.current = name;
   const onSavedRef = useRef(onSaved);
@@ -107,7 +113,15 @@ export function ExcalidrawModal({
   const backupKey = () => savedNameRef.current ?? editingDiagramName ?? "new";
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      // Forget the previous canvas, so reopening never shows (or saves) a stale scene
+      closedRef.current = true;
+      apiRef.current = null;
+      liveKeyRef.current = -1;
+      setInitialData(null);
+      return;
+    }
+    closedRef.current = false;
     setError(null);
     setSaveState("idle");
     setLastSavedAt(null);
@@ -151,19 +165,24 @@ export function ExcalidrawModal({
     if (savingRef.current) await savingRef.current;
     const api = apiRef.current;
     if (!api) return;
-    const elements = api.getSceneElements();
+    // Erased elements stay in the scene, marked deleted: an erased drawing still saves as empty
+    const elements = api.getSceneElementsIncludingDeleted();
     const version = getSceneVersion(elements);
     if (version === savedVersionRef.current) return;
     const active = elements.filter((el) => !el.isDeleted);
     // Don't create a file for an empty canvas
     if (active.length === 0 && !savedNameRef.current) return;
+    // A scene with no elements at all, not even erased ones, is a canvas that was reset or
+    // unmounted, not one the user cleared: never write it over a saved diagram
+    if (elements.length === 0 && savedNameRef.current) return;
 
+    savingVersionRef.current = version;
     const run = (async () => {
       setSaveState("saving");
       try {
         const appState = api.getAppState();
         const files = api.getFiles();
-        const sceneJson = serializeAsJSON(elements, appState, files, "local");
+        const sceneJson = serializeAsJSON(active, appState, files, "local");
         const svg =
           active.length > 0
             ? (
@@ -204,21 +223,22 @@ export function ExcalidrawModal({
       await run;
     } finally {
       savingRef.current = null;
+      savingVersionRef.current = null;
     }
   }, []);
 
   const handleChange = useCallback(
-    () => {
+    (instanceKey: number) => {
       const api = apiRef.current;
-      if (!api) return;
+      if (!api || closedRef.current || instanceKey !== liveKeyRef.current) return;
       // onChange also fires for selection, zoom and scroll; only drawing changes the version
-      const version = getSceneVersion(api.getSceneElements());
+      const version = getSceneVersion(api.getSceneElementsIncludingDeleted());
       // The first call is the scene as loaded: that's the baseline, not an edit
       if (savedVersionRef.current === -1) {
         savedVersionRef.current = version;
         return;
       }
-      if (version === savedVersionRef.current) return;
+      if (version === savedVersionRef.current || savingVersionRef.current === version) return;
       writeBackup(backupKey(), serializeAsJSON(api.getSceneElements(), api.getAppState(), api.getFiles(), "local"));
       setSaveState("pending");
       if (timerRef.current) window.clearTimeout(timerRef.current);
@@ -239,7 +259,17 @@ export function ExcalidrawModal({
   }, [open, saveNow]);
 
   const close = async () => {
+    if (closedRef.current) return;
     await saveNow();
+    // Stop autosaving before the canvas unmounts: once it does, Excalidraw empties its scene
+    closedRef.current = true;
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    // Wait for any save still in flight, then let go of the canvas
+    if (savingRef.current) await savingRef.current;
+    apiRef.current = null;
     onOpenChange(false);
     if (createdRef.current) onCreatedAndClosed?.(createdRef.current);
     createdRef.current = null;
@@ -349,9 +379,10 @@ export function ExcalidrawModal({
               key={sceneKey}
               excalidrawAPI={(api) => {
                 apiRef.current = api;
+                liveKeyRef.current = sceneKey;
               }}
               initialData={initialData}
-              onChange={handleChange}
+              onChange={() => handleChange(sceneKey)}
               theme="light"
               UIOptions={{
                 canvasActions: {
