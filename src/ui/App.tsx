@@ -27,6 +27,9 @@ import type { AiCallbacks, AiRequest } from "@/components/MarkdownEditor";
 import { PlanEditor } from "@/components/PlanEditor";
 import { DiagramsPanel, diagramEmbed } from "@/components/DiagramsPanel";
 import { ExcalidrawModal } from "@/components/ExcalidrawModal";
+import { CodePeek } from "@/components/CodePeek";
+import { QuickOpen } from "@/components/QuickOpen";
+import { onOpenFileRequest, type OpenFileRequest } from "@/lib/code";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { SnapshotButton } from "@/components/SnapshotButton";
 import { TerminalTabs, type TerminalTabsHandle } from "@/components/TerminalTabs";
@@ -42,6 +45,8 @@ function slugifyPlanName(input: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 60);
 }
+
+const IS_MAC = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
 
 export function App() {
   const [config, setConfig] = useState<JotConfigResponse | null>(null);
@@ -70,6 +75,9 @@ export function App() {
     name: null,
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** ⌘P file finder, and the file being peeked at over the centre pane. */
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [peek, setPeek] = useState<OpenFileRequest | null>(null);
   /** Bumped after a snapshot so the jot history list reloads. */
   const [historyToken, setHistoryToken] = useState(0);
   const [newPlanOpen, setNewPlanOpen] = useState(false);
@@ -512,6 +520,13 @@ export function App() {
         });
         return;
       }
+      // Mod+P: find a file in the project. Ctrl+P stays the shell's in a terminal (except on macOS, where it's ⌘P)
+      if (e.code === "KeyP" && !e.shiftKey && !e.altKey && (IS_MAC ? e.metaKey : e.ctrlKey && !terminalHasFocus())) {
+        e.preventDefault();
+        e.stopPropagation();
+        setQuickOpen(true);
+        return;
+      }
       if (mod && e.code === "Backslash") {
         e.preventDefault();
         e.stopPropagation();
@@ -528,6 +543,12 @@ export function App() {
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [handleSave, toggle, update, toggleTerminals, withTerminals, openJot]);
+
+  // Paths clicked in a terminal (or picked in ⌘P) open in the peek
+  useEffect(() => onOpenFileRequest((request) => setPeek(request)), []);
+  // Opening another jot or plan puts the peek away
+  const viewKey = view.kind === "jot" ? `jot:${view.slug ?? ""}` : `${view.kind}:${view.name}:${view.path}`;
+  useEffect(() => setPeek(null), [viewKey]);
 
   /* ---------------- resize handles ---------------- */
 
@@ -685,7 +706,17 @@ export function App() {
         )}
 
         {/* Centre: the document */}
-        <main className="flex min-w-0 flex-1 flex-col">
+        <main className="relative flex min-w-0 flex-1 flex-col">
+          {peek && (
+            <CodePeek
+              request={peek}
+              backTo={view.kind === "jot" ? (title.trim() || view.slug || "new jot") : view.name}
+              onClose={() => {
+                setPeek(null);
+                window.setTimeout(() => editorRef.current?.focus(), 0);
+              }}
+            />
+          )}
           <div className="min-h-0 flex-1">
             {loading ? (
               <div className="flex h-full items-center justify-center text-sm text-stone-400">
@@ -815,6 +846,8 @@ export function App() {
           if (view.kind === "jot") editorRef.current?.insertAtCursor(`\n${markdownEmbed}\n`);
         }}
       />
+
+      <QuickOpen open={quickOpen} onOpenChange={setQuickOpen} onPick={(path) => setPeek({ path })} />
 
       <SettingsDialog
         open={settingsOpen}

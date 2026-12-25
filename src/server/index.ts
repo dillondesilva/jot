@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -30,6 +31,7 @@ import {
 import { isWorktreeDir, planWorktrees, removePlanWorktree, startPlanWorktree } from "../core/worktree.js";
 import { createWorkspaceWatcher } from "./watcher.js";
 import { spawnShell } from "./pty.js";
+import { IMAGE_TYPES, listCodeFiles, readCodeFile, resolveCodePath } from "../core/codeFiles.js";
 import { AGENT_LABEL, cursorAgentCommand, getAgentStatus, inlineWrite } from "./agents.js";
 import { getSnapshotStatus, initRepo, jotAtVersion, jotHistory, restoreJot, takeSnapshot } from "../core/snapshot.js";
 import {
@@ -559,6 +561,65 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     }
   });
 
+  /* ---------- read-only code viewer ---------- */
+
+  // These read any file in the project, so also refuse requests addressed to another
+  // host name (a DNS-rebinding page pointing its own name at 127.0.0.1)
+  app.use("/api/code", (req, res, next) => {
+    const host = (req.headers.host ?? "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+    if (!["127.0.0.1", "localhost", "::1"].includes(host)) {
+      res.status(403).json({ error: "Not allowed." });
+      return;
+    }
+    next();
+  });
+
+  app.get("/api/code/files", async (_req, res) => {
+    try {
+      res.json(await listCodeFiles(paths));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Could not list files." });
+    }
+  });
+
+  app.get("/api/code/file", async (req, res) => {
+    try {
+      const cwd = typeof req.query.cwd === "string" ? req.query.cwd : undefined;
+      res.json({ file: await readCodeFile(paths, String(req.query.path ?? ""), cwd) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not read file." });
+    }
+  });
+
+  // Whether a path printed in a terminal is a file that can be opened here
+  app.get("/api/code/resolve", async (req, res) => {
+    try {
+      const cwd = typeof req.query.cwd === "string" ? req.query.cwd : undefined;
+      const { abs, display } = await resolveCodePath(paths, String(req.query.path ?? ""), cwd);
+      res.json({ path: display, absPath: abs, isFile: fs.statSync(abs).isFile() });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Not found." });
+    }
+  });
+
+  app.get("/api/code/raw", async (req, res) => {
+    try {
+      const cwd = typeof req.query.cwd === "string" ? req.query.cwd : undefined;
+      const { abs } = await resolveCodePath(paths, String(req.query.path ?? ""), cwd);
+      const type = IMAGE_TYPES[path.extname(abs).toLowerCase()];
+      if (!type) {
+        res.status(400).json({ error: "Only images are served raw." });
+        return;
+      }
+      res.setHeader("Content-Type", type);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+      fs.createReadStream(abs).pipe(res);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not read file." });
+    }
+  });
+
   /* ---------- live workspace events (SSE) ---------- */
 
   const watcher = createWorkspaceWatcher({
@@ -613,6 +674,11 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     }
     // A terminal can start in one of the repository's worktrees (a plan being built), never anywhere else
     const requestedCwd = reqUrl.searchParams.get("cwd");
+    const requestedSession = reqUrl.searchParams.get("session");
+    const sessionId =
+      requestedSession && /^[A-Za-z0-9_-]{8,64}$/.test(requestedSession) ? requestedSession : crypto.randomUUID();
+    const sinceParam = Number(reqUrl.searchParams.get("since"));
+    const since = reqUrl.searchParams.has("since") && Number.isSafeInteger(sinceParam) && sinceParam >= 0 ? sinceParam : null;
     void (async () => {
       let cwd = paths.projectRoot;
       if (requestedCwd && path.resolve(requestedCwd) !== paths.projectRoot) {
@@ -624,12 +690,61 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         cwd = path.resolve(requestedCwd);
       }
       wss.handleUpgrade(req, socket, head, (ws) => {
-        wss.emit("connection", ws, req, cwd);
+        wss.emit("connection", ws, req, cwd, sessionId, since);
       });
     })();
   });
 
-  wss.on("connection", (ws: WebSocket, _req: http.IncomingMessage, terminalCwd: string = paths.projectRoot) => {
+  /**
+   * A terminal's shell outlives its socket: when the connection drops (the laptop
+   * slept, the window reloaded) the shell keeps running, and the pane reattaches with
+   * the same session id and gets the output it missed. Shells nobody reattaches to
+   * are ended after a while; closing a tab ends its shell straight away.
+   */
+  interface TerminalSession {
+    term: pty.IPty;
+    ws: WebSocket | null;
+    /** The most recent output, so a reattaching pane can catch up. */
+    output: string;
+    /** How many characters of output the shell has produced in all. */
+    outputEnd: number;
+    orphanTimer: NodeJS.Timeout | null;
+    titleTimer: NodeJS.Timeout;
+    lastTitle: string;
+    sendTitle: () => void;
+    handle: (msg: TerminalMessage) => void;
+  }
+  interface TerminalMessage {
+    type?: string;
+    data?: string;
+    cols?: number;
+    rows?: number;
+  }
+  const sessions = new Map<string, TerminalSession>();
+  const OUTPUT_KEEP = 256 * 1024;
+  const ORPHAN_TTL_MS = 12 * 60 * 60 * 1000;
+
+  const endSession = (id: string) => {
+    const session = sessions.get(id);
+    if (!session) return;
+    sessions.delete(id);
+    clearInterval(session.titleTimer);
+    if (session.orphanTimer) clearTimeout(session.orphanTimer);
+    if (activePtys.has(session.term)) {
+      activePtys.delete(session.term);
+      try {
+        session.term.kill();
+      } catch {
+        // Process already exited
+      }
+    }
+  };
+
+  const sendTo = (ws: WebSocket | null, msg: Record<string, unknown>) => {
+    if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+  };
+
+  const startSession = (id: string, ws: WebSocket, terminalCwd: string): TerminalSession | null => {
     const cleanEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
       if (typeof v === "string") {
@@ -652,6 +767,7 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
 
     let term: pty.IPty;
     let shell: string;
+    let notice = "";
     try {
       const started = spawnShell({
         name: "xterm-256color",
@@ -663,22 +779,15 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
       term = started.term;
       shell = started.shell;
       if (started.fallbackFrom) {
-        ws.send(
-          JSON.stringify({
-            type: "output",
-            data: `\x1b[2m(${started.fallbackFrom} wouldn't start, so this terminal is using ${started.shell})\x1b[0m\r\n`,
-          })
-        );
+        notice = `\x1b[2m(${started.fallbackFrom} wouldn't start, so this terminal is using ${started.shell})\x1b[0m\r\n`;
       }
     } catch (err) {
-      ws.send(
-        JSON.stringify({
-          type: "output",
-          data: `\r\nFailed to start a terminal shell. ${err instanceof Error ? err.message : String(err)}\r\n`,
-        })
-      );
+      sendTo(ws, {
+        type: "output",
+        data: `\r\nFailed to start a terminal shell. ${err instanceof Error ? err.message : String(err)}\r\n`,
+      });
       ws.close();
-      return;
+      return null;
     }
 
     activePtys.add(term);
@@ -727,39 +836,22 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
       return `claude${first}`;
     };
 
-    // Tell the tab what's running in it (the shell, claude, opencode…) so tabs can be told apart
-    let lastTitle = "";
-    const sendTitle = () => {
-      const title = foregroundName();
-      if (!title || title === lastTitle || ws.readyState !== ws.OPEN) return;
-      lastTitle = title;
-      ws.send(JSON.stringify({ type: "title", data: title }));
-    };
-    const titleTimer = setInterval(sendTitle, 1000);
-    sendTitle();
-
-    term.onData((data) => {
-      if (ws.readyState === ws.OPEN) {
-        ws.send(JSON.stringify({ type: "output", data }));
-      }
-    });
-
-    term.onExit(({ exitCode }) => {
-      clearInterval(titleTimer);
-      activePtys.delete(term);
-      if (ws.readyState === ws.OPEN) {
-        ws.send(JSON.stringify({ type: "exit", exitCode }));
-      }
-    });
-
-    ws.on("message", (raw) => {
-      try {
-        const msg = JSON.parse(String(raw)) as {
-          type?: string;
-          data?: string;
-          cols?: number;
-          rows?: number;
-        };
+    const session: TerminalSession = {
+      term,
+      ws,
+      output: "",
+      outputEnd: 0,
+      orphanTimer: null,
+      // Tell the tab what's running in it (the shell, claude, opencode…) so tabs can be told apart
+      titleTimer: setInterval(() => session.sendTitle(), 1000),
+      lastTitle: "",
+      sendTitle: () => {
+        const title = foregroundName();
+        if (!title || title === session.lastTitle || !session.ws || session.ws.readyState !== session.ws.OPEN) return;
+        session.lastTitle = title;
+        sendTo(session.ws, { type: "title", data: title });
+      },
+      handle: (msg) => {
         if (msg.type === "input" && typeof msg.data === "string") {
           term.write(msg.data);
         } else if (msg.type === "claude-command" && typeof msg.data === "string" && msg.data.startsWith("/")) {
@@ -779,23 +871,112 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
         ) {
           term.resize(Math.floor(msg.cols), Math.floor(msg.rows));
         }
-      } catch {
-        // Ignore malformed websocket frames
-      }
+      },
+    };
+    sessions.set(id, session);
+
+    const emit = (data: string) => {
+      session.output = (session.output + data).slice(-OUTPUT_KEEP);
+      session.outputEnd += data.length;
+      sendTo(session.ws, { type: "output", data });
+    };
+    if (notice) emit(notice);
+    term.onData(emit);
+
+    term.onExit(({ exitCode }) => {
+      activePtys.delete(term);
+      sendTo(session.ws, { type: "exit", exitCode });
+      endSession(id);
     });
 
-    ws.on("close", () => {
-      clearInterval(titleTimer);
-      if (activePtys.has(term)) {
-        activePtys.delete(term);
-        try {
-          term.kill();
-        } catch {
-          // Process already exited
-        }
+    session.sendTitle();
+    return session;
+  };
+
+  // Notice sockets that died without closing (a laptop that slept), so their pane reconnects
+  const alive = new WeakMap<WebSocket, boolean>();
+  const heartbeat = setInterval(() => {
+    for (const client of wss.clients) {
+      if (alive.get(client) === false) {
+        client.terminate();
+        continue;
       }
-    });
-  });
+      alive.set(client, false);
+      try {
+        client.ping();
+      } catch {
+        // closing anyway
+      }
+    }
+  }, 30_000);
+  heartbeat.unref();
+
+  wss.on(
+    "connection",
+    (
+      ws: WebSocket,
+      _req: http.IncomingMessage,
+      terminalCwd: string = paths.projectRoot,
+      sessionId: string = crypto.randomUUID(),
+      since: number | null = null
+    ) => {
+      alive.set(ws, true);
+      ws.on("pong", () => alive.set(ws, true));
+
+      let session = sessions.get(sessionId) ?? null;
+      if (session) {
+        // Reattach: this socket replaces the one that dropped
+        if (session.orphanTimer) clearTimeout(session.orphanTimer);
+        session.orphanTimer = null;
+        const previous = session.ws;
+        session.ws = ws;
+        if (previous && previous !== ws) previous.terminate();
+        const keptFrom = session.outputEnd - session.output.length;
+        if (since !== null && since >= keptFrom && since <= session.outputEnd) {
+          sendTo(ws, { type: "attached", resumed: true, reset: false });
+          const missed = session.output.slice(since - keptFrom);
+          if (missed) sendTo(ws, { type: "output", data: missed });
+        } else {
+          // The pane is too far behind (or new): redraw from what's kept
+          sendTo(ws, { type: "attached", resumed: true, reset: true });
+          if (session.output) sendTo(ws, { type: "output", data: session.output });
+        }
+        session.lastTitle = "";
+        session.sendTitle();
+      } else {
+        sendTo(ws, { type: "attached", resumed: false, reset: since !== null });
+        session = startSession(sessionId, ws, terminalCwd);
+        if (!session) return;
+      }
+      const current = session;
+
+      ws.on("message", (raw) => {
+        if (current.ws !== ws) return;
+        try {
+          const msg = JSON.parse(String(raw)) as TerminalMessage;
+          if (msg.type === "ping") {
+            sendTo(ws, { type: "pong" });
+          } else if (msg.type === "close") {
+            // The tab was closed or restarted: end its shell now
+            endSession(sessionId);
+          } else {
+            current.handle(msg);
+          }
+        } catch {
+          // Ignore malformed websocket frames
+        }
+      });
+
+      ws.on("close", () => {
+        if (current.ws !== ws) return;
+        current.ws = null;
+        if (!sessions.has(sessionId)) return;
+        // Keep the shell for the pane to reattach to
+        current.orphanTimer = setTimeout(() => endSession(sessionId), ORPHAN_TTL_MS);
+        current.orphanTimer.unref();
+      });
+    }
+  );
 
   // Bind to requested port, falling back to the next free port if busy
   const boundPort = await listenOnAvailablePort(server, options.port);
@@ -806,6 +987,8 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
     url,
     close: async () => {
       watcher.close();
+      clearInterval(heartbeat);
+      for (const id of [...sessions.keys()]) endSession(id);
       for (const term of activePtys) {
         try {
           term.kill();

@@ -31,6 +31,8 @@ Keyboard shortcuts (`Mod` is ⌘ on macOS, Ctrl elsewhere; the `Ctrl` ones are C
 | `Mod+Shift+\` | Show or hide the agent terminals |
 | `Mod+\` | Toggle the left sidebar |
 | `Mod+E` | Switch between editing and reading view |
+| `Mod+P` | Find a file in the project and peek at it, read-only (Esc goes back). `Ctrl+P` stays your shell's in a terminal; on macOS it's `⌘P` everywhere |
+| `Mod+B` / `Mod+I` | Bold / italic: wraps the selection (or the word at the cursor) in `**` / `*`, or unwraps it if it's already styled |
 | `[[` | Link another jot (autocomplete) |
 | `@jotai …` + Enter | Ask AI to write into the jot at that spot |
 | `Mod+S` | Create a new jot (existing jots and plan files autosave) |
@@ -101,6 +103,14 @@ The status shows next to the plan in the sidebar, at the top of the plan, on the
 
 ![An OpenSpec change open in the centre pane](docs/screenshots/04-plan-tasks.png)
 
+### Peeking at code
+
+jot is for writing, but sometimes you want to look at what an agent wrote without leaving it. Press **`Mod+P`** to find any file in the project by name (fuzzy, so `trmod` finds `notebooks/train_model.ipynb`). The file opens over the document as a read-only **peek** with syntax highlighting and `Mod+F` search. **Esc** puts it away and returns you to your jot.
+
+- **Click a file path in a terminal** (`src/app.py`, `src/app.py:42`, or the `file://` links Claude Code prints) to peek at it in jot, at that line, instead of handing it to another app.
+- **Jupyter notebooks** show as cells: markdown rendered, code highlighted, and their saved outputs (text, tables, images, errors). Nothing is run.
+- The list follows `.gitignore`. Only files in the project and its plans' worktrees can be opened.
+
 ### Agent terminals
 
 The right sidebar holds your agent terminals. Each tab is its own shell in the project, so you can run several agent sessions at once, for example one planning a jot while another applies a plan.
@@ -109,6 +119,7 @@ The right sidebar holds your agent terminals. Each tab is its own shell in the p
 - A tab is named after what's running in it (`claude`, `opencode`, `agent`…), with an amber dot while a program runs and green at the prompt.
 - **Attach**, **Plan this →** and **Archive** run in the tab you're looking at (**Apply** opens its own tab in the plan's worktree). If it's at a shell prompt, jot starts the agent with the command; if an agent is already running there, jot types the command into it.
 - Closing a tab ends its shell. Hiding the sidebar doesn't: everything keeps running.
+- **Shells survive a dropped connection.** If the terminal's connection drops (say your laptop slept), the shell and any agent in it keep running, and the tab reconnects by itself and catches up on the output it missed. Anything you type meanwhile is sent once it's back.
 
 ### AI agent: Claude Code, OpenCode (incl. OpenRouter) or Cursor
 

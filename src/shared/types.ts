@@ -227,3 +227,14 @@ export interface SnapshotResult {
   pushError: string | null;
   status: SnapshotStatus;
 }
+
+/** A file from the project opened in the read-only code viewer. */
+export interface CodeFile {
+  /** Path shown to the user: relative to the project (or `<change>/…` in a plan's worktree). */
+  path: string;
+  absPath: string;
+  size: number;
+  /** text and notebook come with content; an image is fetched from /api/code/raw. */
+  kind: "text" | "notebook" | "image" | "binary" | "too-large";
+  content?: string;
+}
