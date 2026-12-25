@@ -11,6 +11,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { cn } from "@/lib/utils";
+import { filePathLinkProvider, terminalLinkHandler } from "@/lib/terminalLinks";
 
 export interface TerminalPaneHandle {
   sendCommand: (command: string, execute?: boolean) => void;
@@ -92,6 +93,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       const term = new Terminal({
         cursorBlink: true,
         cursorStyle: "bar",
+        // Links apps mark in their output (Claude Code's file:// links) open in jot
+        linkHandler: terminalLinkHandler(cwd),
         fontFamily:
           '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
         fontSize: 13,
@@ -122,10 +125,11 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       });
 
       const fitAddon = new FitAddon();
-      const linksAddon = new WebLinksAddon();
+      const linksAddon = new WebLinksAddon((_event, uri) => window.open(uri, "_blank", "noopener"));
       term.loadAddon(fitAddon);
       term.loadAddon(linksAddon);
       term.open(container);
+      const pathLinks = term.registerLinkProvider(filePathLinkProvider(term, cwd));
       fitAddon.fit();
 
       termRef.current = term;
@@ -307,6 +311,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         window.removeEventListener("pagehide", onPageHide);
         ro.disconnect();
         dataDisp.dispose();
+        pathLinks.dispose();
         // The tab was closed or restarted: end its shell rather than keep it for a reattach
         const socket = ws;
         if (socket.readyState === WebSocket.CONNECTING) {

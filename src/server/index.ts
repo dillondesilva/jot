@@ -31,6 +31,7 @@ import {
 import { isWorktreeDir, planWorktrees, removePlanWorktree, startPlanWorktree } from "../core/worktree.js";
 import { createWorkspaceWatcher } from "./watcher.js";
 import { spawnShell } from "./pty.js";
+import { IMAGE_TYPES, listCodeFiles, readCodeFile, resolveCodePath } from "../core/codeFiles.js";
 import { AGENT_LABEL, cursorAgentCommand, getAgentStatus, inlineWrite } from "./agents.js";
 import { getSnapshotStatus, initRepo, jotAtVersion, jotHistory, restoreJot, takeSnapshot } from "../core/snapshot.js";
 import {
@@ -557,6 +558,65 @@ export async function startJotServer(options: JotServerOptions): Promise<Running
       res.json({ file: writeOpenSpecFile(paths, body.path, body.content) });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Could not save file." });
+    }
+  });
+
+  /* ---------- read-only code viewer ---------- */
+
+  // These read any file in the project, so also refuse requests addressed to another
+  // host name (a DNS-rebinding page pointing its own name at 127.0.0.1)
+  app.use("/api/code", (req, res, next) => {
+    const host = (req.headers.host ?? "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+    if (!["127.0.0.1", "localhost", "::1"].includes(host)) {
+      res.status(403).json({ error: "Not allowed." });
+      return;
+    }
+    next();
+  });
+
+  app.get("/api/code/files", async (_req, res) => {
+    try {
+      res.json(await listCodeFiles(paths));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Could not list files." });
+    }
+  });
+
+  app.get("/api/code/file", async (req, res) => {
+    try {
+      const cwd = typeof req.query.cwd === "string" ? req.query.cwd : undefined;
+      res.json({ file: await readCodeFile(paths, String(req.query.path ?? ""), cwd) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not read file." });
+    }
+  });
+
+  // Whether a path printed in a terminal is a file that can be opened here
+  app.get("/api/code/resolve", async (req, res) => {
+    try {
+      const cwd = typeof req.query.cwd === "string" ? req.query.cwd : undefined;
+      const { abs, display } = await resolveCodePath(paths, String(req.query.path ?? ""), cwd);
+      res.json({ path: display, absPath: abs, isFile: fs.statSync(abs).isFile() });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Not found." });
+    }
+  });
+
+  app.get("/api/code/raw", async (req, res) => {
+    try {
+      const cwd = typeof req.query.cwd === "string" ? req.query.cwd : undefined;
+      const { abs } = await resolveCodePath(paths, String(req.query.path ?? ""), cwd);
+      const type = IMAGE_TYPES[path.extname(abs).toLowerCase()];
+      if (!type) {
+        res.status(400).json({ error: "Only images are served raw." });
+        return;
+      }
+      res.setHeader("Content-Type", type);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+      fs.createReadStream(abs).pipe(res);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not read file." });
     }
   });
 

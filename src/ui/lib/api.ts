@@ -1,6 +1,7 @@
 import type {
   AgentSetting,
   AgentStatus,
+  CodeFile,
   DiagramSummary,
   JotConfigResponse,
   JotDocument,
@@ -211,6 +212,32 @@ export const jotApi = {
     return requestJson<ValidationResult>(`/api/plans/${encodeURIComponent(name)}/validate`, {
       method: "POST",
     });
+  },
+
+  listCodeFiles(): Promise<{ files: string[]; truncated: boolean }> {
+    return requestJson<{ files: string[]; truncated: boolean }>("/api/code/files");
+  },
+
+  /** A project file for the read-only viewer; `cwd` resolves paths clicked in a terminal. */
+  async readCodeFile(path: string, cwd?: string): Promise<CodeFile> {
+    const params = new URLSearchParams({ path });
+    if (cwd) params.set("cwd", cwd);
+    const res = await requestJson<{ file: CodeFile }>(`/api/code/file?${params}`);
+    return res.file;
+  },
+
+  /** Whether a path (as printed in a terminal) is a project file; null if not. */
+  async resolveCodePath(path: string, cwd?: string): Promise<{ path: string; absPath: string } | null> {
+    const params = new URLSearchParams({ path });
+    if (cwd) params.set("cwd", cwd);
+    const res = await fetch(`/api/code/resolve?${params}`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { path: string; absPath: string; isFile: boolean };
+    return data.isFile ? data : null;
+  },
+
+  codeRawUrl(absPath: string): string {
+    return `/api/code/raw?${new URLSearchParams({ path: absPath })}`;
   },
 
   async readOpenSpecFile(path: string): Promise<OpenSpecFile> {
